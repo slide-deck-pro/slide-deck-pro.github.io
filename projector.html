@@ -5,24 +5,27 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SlideDeck Pro — Projector</title>
   <style>
-    html,body{margin:0;padding:0;width:100%;height:100%;background:#000;color:#f4f4f5;overflow:hidden}
+    html,body{margin:0;padding:0;width:100%;height:100%;background:#111316;color:#f4f5f7;overflow:hidden}
     .hidden{display:none!important}
     .proj-shell{position:relative;width:100%;height:100dvh;overflow:hidden}
     .stage-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
   </style>
-  <link rel="stylesheet" href="./style.css?v=202604" />
+  <link rel="stylesheet" href="./style.css?v=202605" />
   <script defer src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script defer src="./pptx-engine.js?v=202605"></script>
 </head>
 <body>
   <div id="projWrap" class="proj-shell">
     <canvas id="projBase" class="stage-canvas"></canvas>
+    <div id="projPptxLayer" class="pptx-layer hidden"></div>
     <canvas id="projOverlay" class="stage-canvas overlay-layer"></canvas>
     <div id="projVeil" class="screen-veil hidden"></div>
 
     <div id="projEmpty" class="stage-overlay-msg">
       <div id="projLabelBadge" class="badge badge-primary">จอ A</div>
       <div class="empty-title">พร้อมแสดงผลสไลด์</div>
-      <div class="empty-sub">เลือกไฟล์ PDF จากหน้าจอควบคุมหลัก (กด F เพื่อเต็มจอ)</div>
+      <div class="empty-sub">เลือกไฟล์ PDF หรือ PPTX จากหน้าจอควบคุมหลัก (กด F เพื่อเต็มจอ)</div>
     </div>
 
     <div id="projHud" class="proj-hud">
@@ -30,6 +33,12 @@
       <button id="hudPrev" class="btn btn-sm" type="button">◀</button>
       <span id="hudPage" class="counter-box" style="height:30px;">0 / 0</span>
       <button id="hudNext" class="btn btn-sm btn-primary" type="button">▶</button>
+      <span id="hudMediaGroup" class="tool-group hidden">
+        <span class="divider"></span>
+        <button id="hudReplay" class="btn btn-sm" type="button">เล่นซ้ำ</button>
+        <button id="hudMediaToggle" class="btn btn-sm" type="button">▶ วิดีโอ</button>
+        <button id="hudMediaMute" class="btn btn-sm" type="button">เสียงเปิด</button>
+      </span>
       <span class="divider"></span>
       <button id="hudZoomOut" class="btn btn-sm btn-icon" type="button">−</button>
       <button id="hudZoomReset" class="btn btn-sm btn-mono" type="button">100%</button>
@@ -58,11 +67,16 @@
       const $ = (id) => document.getElementById(id);
       const wrap = $('projWrap');
       const baseCanvas = $('projBase');
+      const pptxLayer = $('projPptxLayer');
       const overlayCanvas = $('projOverlay');
       const veil = $('projVeil');
       const emptyEl = $('projEmpty');
       const hud = $('projHud');
       const hudPage = $('hudPage');
+      const hudMediaGroup = $('hudMediaGroup');
+      const hudReplay = $('hudReplay');
+      const hudMediaToggle = $('hudMediaToggle');
+      const hudMediaMute = $('hudMediaMute');
       const hudZoomReset = $('hudZoomReset');
       const hudLock = $('hudLock');
       const hudBlack = $('hudBlack');
@@ -73,39 +87,42 @@
       $('hudDisplay').textContent = `จอ ${displayId}`;
 
       const bc = ('BroadcastChannel' in window) ? new BroadcastChannel(CHANNEL_NAME) : null;
-      const docCache = new Map();
+      const docCache = new Map(); // deckId -> { kind: 'pdf'|'pptx', doc }
       const docLoading = new Map();
       const pendingBufferResolvers = new Map();
       const scratchCanvas = document.createElement('canvas');
 
       let curState = {
-        id: displayId, deckId: null, page: 1, total: 0, zoom: 1, panX: 0, panY: 0,
+        id: displayId, deckId: null, deckType: 'pdf', page: 1, total: 0, zoom: 1, panX: 0, panY: 0,
         locked: false, black: false, white: false, strokes: [], laser: null
       };
 
       let curRect = null;
+      let curMedia = { videos: [], audios: [], mediaEls: [] };
       let renderTask = null;
       let renderGen = 0;
       let hudTimer = null;
       let wheelTimer = null;
       let resizeTimer = null;
+      let lastPptxKey = '';
 
       const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 
-      function waitForPdfLib() {
-        if (window.pdfjsLib) {
-          window.pdfjsLib.GlobalWorkerOptions.workerSrc = `${PDF_CDN}build/pdf.worker.min.js`;
-          return Promise.resolve(window.pdfjsLib);
-        }
-        return new Promise((resolve) => {
+      function waitForGlobal(name, timeout = 15000) {
+        if (window[name]) return Promise.resolve(window[name]);
+        return new Promise((resolve, reject) => {
+          const t0 = Date.now();
           const iv = setInterval(() => {
-            if (window.pdfjsLib) {
-              clearInterval(iv);
-              window.pdfjsLib.GlobalWorkerOptions.workerSrc = `${PDF_CDN}build/pdf.worker.min.js`;
-              resolve(window.pdfjsLib);
-            }
+            if (window[name]) { clearInterval(iv); resolve(window[name]); }
+            else if (Date.now() - t0 > timeout) { clearInterval(iv); reject(new Error(`${name} load timeout`)); }
           }, 60);
         });
+      }
+
+      async function waitForPdfLib() {
+        const lib = await waitForGlobal('pdfjsLib');
+        lib.GlobalWorkerOptions.workerSrc = `${PDF_CDN}build/pdf.worker.min.js`;
+        return lib;
       }
 
       function openDb() {
@@ -121,7 +138,7 @@
         });
       }
 
-      async function getDeckBuffer(deckId) {
+      async function getDeckRecord(deckId) {
         let db = null;
         try {
           db = await openDb();
@@ -131,37 +148,52 @@
             r.onsuccess = () => resolve(r.result || null);
             r.onerror = () => resolve(null);
           });
-          if (rec && rec.buffer) return rec.buffer;
+          if (rec && rec.buffer) return rec;
         } catch (_) {} finally {
           if (db) { try { db.close(); } catch (_) {} }
         }
 
         if (!bc) return null;
         return new Promise((resolve) => {
-          const tid = setTimeout(() => { pendingBufferResolvers.delete(deckId); resolve(null); }, 2500);
-          pendingBufferResolvers.set(deckId, (buf) => { clearTimeout(tid); resolve(buf); });
+          const tid = setTimeout(() => { pendingBufferResolvers.delete(deckId); resolve(null); }, 3500);
+          pendingBufferResolvers.set(deckId, (payload) => { clearTimeout(tid); resolve(payload); });
           bc.postMessage({ type: 'REQUEST_DECK_BUFFER', deckId });
         });
       }
 
-      async function getPdfDoc(deckId) {
+      async function getDeckEntry(deckId) {
         if (!deckId) return null;
         if (docCache.has(deckId)) return docCache.get(deckId);
         if (docLoading.has(deckId)) return docLoading.get(deckId);
         const promise = (async () => {
           try {
-            const buf = await getDeckBuffer(deckId);
-            if (!buf) return null;
+            const rec = await getDeckRecord(deckId);
+            if (!rec || !rec.buffer) return null;
+            const kind = rec.type || (curState.deckType === 'pptx' ? 'pptx' : 'pdf');
+            if (kind === 'pptx') {
+              const [JSZipLib, engine] = await Promise.all([
+                waitForGlobal('JSZip'),
+                waitForGlobal('SlideDeckPptx')
+              ]);
+              const pptxDoc = await engine.loadPptx(rec.buffer.slice(0), JSZipLib);
+              const entry = { kind: 'pptx', doc: pptxDoc };
+              docCache.set(deckId, entry);
+              return entry;
+            }
             const lib = await waitForPdfLib();
-            const doc = await lib.getDocument({
-              data: new Uint8Array(buf.slice(0)),
+            const pdfDoc = await lib.getDocument({
+              data: new Uint8Array(rec.buffer.slice(0)),
               cMapUrl: `${PDF_CDN}cmaps/`,
               cMapPacked: true,
               standardFontDataUrl: `${PDF_CDN}standard_fonts/`,
               useSystemFonts: true
             }).promise;
-            docCache.set(deckId, doc);
-            return doc;
+            const entry = { kind: 'pdf', doc: pdfDoc };
+            docCache.set(deckId, entry);
+            return entry;
+          } catch (err) {
+            console.error('[Projector load]', err);
+            return null;
           } finally {
             docLoading.delete(deckId);
           }
@@ -194,6 +226,29 @@
         return Math.max(1, Math.min(target, cap));
       }
 
+      function positionPptxLayer(rect) {
+        pptxLayer.style.left = `${rect.left}px`;
+        pptxLayer.style.top = `${rect.top}px`;
+        pptxLayer.style.width = `${rect.drawW}px`;
+        pptxLayer.style.height = `${rect.drawH}px`;
+        pptxLayer.style.transform = '';
+      }
+
+      function updateMediaHudButtons(slide) {
+        const hasMedia = curMedia.mediaEls.length > 0;
+        const hasAnim = Boolean(slide && (slide.hasAnim || slide.hasGif));
+        hudMediaGroup.classList.toggle('hidden', !hasMedia && !hasAnim);
+        hudReplay.classList.toggle('hidden', !hasAnim);
+        hudMediaToggle.classList.toggle('hidden', !hasMedia);
+        hudMediaMute.classList.toggle('hidden', !hasMedia);
+        if (hasMedia) {
+          const playing = curMedia.mediaEls.some((m) => !m.paused && !m.ended);
+          const muted = curMedia.mediaEls.every((m) => m.muted);
+          hudMediaToggle.textContent = playing ? '⏸ หยุด' : '▶ วิดีโอ';
+          hudMediaMute.textContent = muted ? 'ปิดเสียง' : 'เสียงเปิด';
+        }
+      }
+
       function drawOverlay() {
         const w = Math.max(1, Math.min(wrap.clientWidth, window.innerWidth));
         const h = Math.max(1, Math.min(wrap.clientHeight, window.innerHeight));
@@ -218,7 +273,7 @@
         for (const st of (curState.strokes || [])) {
           if (!st.points || st.points.length < 2) continue;
           ctx.beginPath();
-          ctx.strokeStyle = st.color || '#ef4444';
+          ctx.strokeStyle = st.color || '#dc2626';
           ctx.lineWidth = Math.max(1.5, (st.width || 0.004) * curRect.drawW);
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
@@ -237,9 +292,9 @@
           const ly = curRect.top + laser.y * curRect.drawH;
           const grad = ctx.createRadialGradient(lx, ly, 1, lx, ly, 14);
           grad.addColorStop(0, 'rgba(255,255,255,0.96)');
-          grad.addColorStop(0.28, 'rgba(239,68,68,0.95)');
-          grad.addColorStop(0.6, 'rgba(239,68,68,0.35)');
-          grad.addColorStop(1, 'rgba(239,68,68,0)');
+          grad.addColorStop(0.28, 'rgba(220,38,38,0.95)');
+          grad.addColorStop(0.6, 'rgba(220,38,38,0.35)');
+          grad.addColorStop(1, 'rgba(220,38,38,0)');
           ctx.fillStyle = grad;
           ctx.beginPath();
           ctx.arc(lx, ly, 14, 0, Math.PI * 2);
@@ -259,7 +314,7 @@
         hudWhite.classList.toggle('is-active', !!curState.white);
       }
 
-      async function renderSlide() {
+      async function renderSlide(forceReplay = false) {
         updateUiBadges();
         const myGen = ++renderGen;
         if (renderTask) { try { renderTask.cancel(); } catch (_) {} renderTask = null; }
@@ -267,6 +322,11 @@
         if (!curState.deckId) {
           const ctx = baseCanvas.getContext('2d');
           ctx.clearRect(0, 0, baseCanvas.width, baseCanvas.height);
+          pptxLayer.classList.add('hidden');
+          pptxLayer.innerHTML = '';
+          curMedia = { videos: [], audios: [], mediaEls: [] };
+          hudMediaGroup.classList.add('hidden');
+          lastPptxKey = '';
           baseCanvas.style.transform = '';
           overlayCanvas.style.transform = '';
           curRect = null;
@@ -274,11 +334,50 @@
           return;
         }
 
-        const doc = await getPdfDoc(curState.deckId);
-        if (!doc || myGen !== renderGen) return;
+        const entry = await getDeckEntry(curState.deckId);
+        if (!entry || myGen !== renderGen) return;
 
         const w = Math.max(1, Math.min(wrap.clientWidth, window.innerWidth));
         const h = Math.max(1, Math.min(wrap.clientHeight, window.innerHeight));
+
+        if (entry.kind === 'pptx') {
+          const slide = entry.doc.getSlide(curState.page || 1);
+          if (!slide) return;
+          const bctx = baseCanvas.getContext('2d');
+          if (baseCanvas.width !== 1 || baseCanvas.height !== 1) { baseCanvas.width = 1; baseCanvas.height = 1; }
+          bctx.clearRect(0, 0, 1, 1);
+
+          const rect = computeRect(w, h, slide.width, slide.height, curState.zoom || 1, curState.panX || 0, curState.panY || 0);
+          positionPptxLayer(rect);
+          pptxLayer.classList.remove('hidden');
+
+          const slideKey = `${curState.deckId}:${slide.num}:${Math.round(rect.drawW)}x${Math.round(rect.drawH)}`;
+          const needDomRebuild = forceReplay || slideKey !== lastPptxKey;
+          if (needDomRebuild) {
+            const isNewSlide = forceReplay || !lastPptxKey.startsWith(`${curState.deckId}:${slide.num}:`);
+            lastPptxKey = slideKey;
+            curMedia = window.SlideDeckPptx.renderSlideDom(slide, pptxLayer, {
+              playAnimations: isNewSlide,
+              playTransition: isNewSlide,
+              interactiveMedia: true,
+              mutedDefault: false,
+              onMediaEvent: () => updateMediaHudButtons(slide)
+            });
+          }
+          curRect = rect;
+          updateMediaHudButtons(slide);
+          drawOverlay();
+          return;
+        }
+
+        // PDF render
+        pptxLayer.classList.add('hidden');
+        pptxLayer.innerHTML = '';
+        curMedia = { videos: [], audios: [], mediaEls: [] };
+        hudMediaGroup.classList.add('hidden');
+        lastPptxKey = '';
+
+        const doc = entry.doc;
         try {
           const page = await doc.getPage(clamp(curState.page || 1, 1, doc.numPages));
           if (myGen !== renderGen) return;
@@ -302,7 +401,7 @@
           }
           const tctx = scratchCanvas.getContext('2d', { alpha: false });
           tctx.setTransform(1, 0, 0, 1, 0, 0);
-          tctx.fillStyle = '#000000';
+          tctx.fillStyle = '#111316';
           tctx.fillRect(0, 0, bw, bh);
 
           const rx = Math.round(rect.left * effDpr);
@@ -341,6 +440,32 @@
         }
       }
 
+      function handleMediaCmd(cmd) {
+        if (!cmd) return;
+        if (cmd.action === 'REPLAY') {
+          renderSlide(true);
+          return;
+        }
+        const els = curMedia.mediaEls || [];
+        if (!els.length) return;
+        if (cmd.action === 'PLAY') {
+          els.forEach((m) => m.play?.().catch(() => {}));
+        } else if (cmd.action === 'PAUSE') {
+          els.forEach((m) => m.pause?.());
+        } else if (cmd.action === 'TOGGLE') {
+          const anyPlaying = els.some((m) => !m.paused && !m.ended);
+          els.forEach((m) => { if (anyPlaying) m.pause?.(); else m.play?.().catch(() => {}); });
+        } else if (cmd.action === 'MUTE') {
+          const nextMute = typeof cmd.muted === 'boolean' ? cmd.muted : !els.every((m) => m.muted);
+          els.forEach((m) => { m.muted = nextMute; });
+        } else if (cmd.action === 'SEEK' && Number.isFinite(cmd.time)) {
+          els.forEach((m) => { try { m.currentTime = cmd.time; } catch (_) {} });
+        }
+        const entry = docCache.get(curState.deckId);
+        const slide = entry && entry.kind === 'pptx' ? entry.doc.getSlide(curState.page) : null;
+        updateMediaHudButtons(slide);
+      }
+
       function sendAction(action, payload = {}) {
         if (bc) bc.postMessage({ type: 'PROJECTOR_ACTION', displayId, action, payload });
       }
@@ -353,6 +478,9 @@
 
       $('hudPrev').addEventListener('click', () => sendAction('STEP', { delta: -1 }));
       $('hudNext').addEventListener('click', () => sendAction('STEP', { delta: 1 }));
+      hudReplay.addEventListener('click', () => handleMediaCmd({ action: 'REPLAY' }));
+      hudMediaToggle.addEventListener('click', () => handleMediaCmd({ action: 'TOGGLE' }));
+      hudMediaMute.addEventListener('click', () => handleMediaCmd({ action: 'MUTE' }));
       $('hudZoomOut').addEventListener('click', () => sendAction('SET_ZOOM', { deckId: curState.deckId, page: curState.page, zoom: clamp((curState.zoom || 1) - 0.25, 1, 4), panX: curState.panX, panY: curState.panY }));
       $('hudZoomReset').addEventListener('click', () => sendAction('SET_ZOOM', { deckId: curState.deckId, page: curState.page, zoom: 1, panX: 0, panY: 0 }));
       $('hudZoomIn').addEventListener('click', () => sendAction('SET_ZOOM', { deckId: curState.deckId, page: curState.page, zoom: clamp((curState.zoom || 1) + 0.25, 1, 4), panX: curState.panX, panY: curState.panY }));
@@ -380,7 +508,7 @@
 
       let panStart = null;
       wrap.addEventListener('pointerdown', (e) => {
-        if (e.target.closest('#projHud') || !curRect || (curState.zoom || 1) <= 1.001) return;
+        if (e.target.closest('#projHud, video, audio') || !curRect || (curState.zoom || 1) <= 1.001) return;
         panStart = { x: e.clientX, y: e.clientY, panX: curState.panX || 0, panY: curState.panY || 0, fitW: curRect.fitW, fitH: curRect.fitH };
         wrap.setPointerCapture?.(e.pointerId);
       });
@@ -391,8 +519,10 @@
         const ny = clamp(panStart.panY + (e.clientY - panStart.y) / Math.max(1, panStart.fitH), -maxPan, maxPan);
         const vdx = (nx - panStart.panX) * panStart.fitW;
         const vdy = (ny - panStart.panY) * panStart.fitH;
-        baseCanvas.style.transform = `translate3d(${vdx}px, ${vdy}px, 0)`;
-        overlayCanvas.style.transform = `translate3d(${vdx}px, ${vdy}px, 0)`;
+        const t = `translate3d(${vdx}px, ${vdy}px, 0)`;
+        baseCanvas.style.transform = t;
+        pptxLayer.style.transform = t;
+        overlayCanvas.style.transform = t;
         curState.panX = nx;
         curState.panY = ny;
       });
@@ -413,6 +543,7 @@
         else if (e.code === 'KeyB') { sendAction('TOGGLE_BLACK'); }
         else if (e.code === 'KeyW') { sendAction('TOGGLE_WHITE'); }
         else if (e.code === 'KeyL') { sendAction('TOGGLE_LOCK'); }
+        else if (e.code === 'KeyR') { handleMediaCmd({ action: 'REPLAY' }); }
       });
 
       if (bc) {
@@ -428,24 +559,28 @@
               drawOverlay();
               return;
             }
-            const needPdfRender =
+            const needRender =
               prev.deckId !== curState.deckId ||
+              prev.deckType !== curState.deckType ||
               prev.page !== curState.page ||
               prev.zoom !== curState.zoom ||
               prev.panX !== curState.panX ||
               prev.panY !== curState.panY;
-            if (needPdfRender) renderSlide();
+            if (needRender) renderSlide();
             else { updateUiBadges(); drawOverlay(); }
           } else if (msg.type === 'LASER_UPDATE' && msg.displayId === displayId) {
             curState.laser = msg.laser || null;
             drawOverlay();
+          } else if (msg.type === 'MEDIA_CMD' && msg.displayId === displayId) {
+            handleMediaCmd(msg);
           } else if (msg.type === 'DECK_REMOVED' && docCache.has(msg.deckId)) {
-            try { docCache.get(msg.deckId).destroy(); } catch (_) {}
+            const entry = docCache.get(msg.deckId);
+            try { entry.doc.destroy?.(); } catch (_) {}
             docCache.delete(msg.deckId);
           } else if (msg.type === 'DECK_BUFFER' && pendingBufferResolvers.has(msg.deckId)) {
             const fn = pendingBufferResolvers.get(msg.deckId);
             pendingBufferResolvers.delete(msg.deckId);
-            fn(msg.buffer);
+            fn({ type: msg.deckType || 'pdf', buffer: msg.buffer });
           }
         };
         bc.postMessage({ type: 'PROJECTOR_READY', displayId });
@@ -454,7 +589,7 @@
 
       window.addEventListener('resize', () => {
         clearTimeout(resizeTimer);
-        resizeTimer = setTimeout(renderSlide, 150);
+        resizeTimer = setTimeout(() => renderSlide(false), 150);
       });
       showHud();
     })();

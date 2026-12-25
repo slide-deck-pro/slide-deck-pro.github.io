@@ -6,7 +6,11 @@
   const DB_STORE = 'decks';
   const CHANNEL_NAME = 'slidedeck_pro_v1';
   const NOTES_KEY = 'slidedeck_notes_v1';
+  const NOTE_FONT_KEY = 'slidedeck_note_font_v1';
+  const RM_NOTE_FONT_KEY = 'slidedeck_rm_note_font_v1';
   const BASE_URL_KEY = 'slidedeck_qr_base_v1';
+  const STAGE_SURROUND = '#d9dde2';
+  const FS_SURROUND = '#141619';
   const MAX_PDF_VP_DIM = 4096; // 4K crisp cap, prevents GPU/RAM freeze on heavy PDFs
   const MAX_REMOTE_DATA_URL = 90000;
   const MAX_REMOTE_CACHE = 30;
@@ -32,17 +36,23 @@
     slideList: $('slideList'),
     stageDisplayLabel: $('stageDisplayLabel'),
     stageDeckLabel: $('stageDeckLabel'),
+    stageMediaBadge: $('stageMediaBadge'),
     stageLockBadge: $('stageLockBadge'),
     stageBlackBadge: $('stageBlackBadge'),
     stageWhiteBadge: $('stageWhiteBadge'),
     stageWrap: $('stageWrap'),
     baseCanvas: $('baseCanvas'),
+    pptxLayer: $('pptxLayer'),
     overlayCanvas: $('overlayCanvas'),
     emptyStage: $('emptyStage'),
     dropHint: $('dropHint'),
     btnPrev: $('btnPrev'),
     pageCounter: $('pageCounter'),
     btnNext: $('btnNext'),
+    pptxMediaBar: $('pptxMediaBar'),
+    btnReplayAnim: $('btnReplayAnim'),
+    btnMediaToggle: $('btnMediaToggle'),
+    btnMediaMute: $('btnMediaMute'),
     btnZoomOut: $('btnZoomOut'),
     btnZoomReset: $('btnZoomReset'),
     btnZoomIn: $('btnZoomIn'),
@@ -62,14 +72,23 @@
     btnTimerToggle: $('btnTimerToggle'),
     btnTimerReset: $('btnTimerReset'),
     noteInput: $('noteInput'),
+    noteTargetLabel: $('noteTargetLabel'),
+    noteSaveHint: $('noteSaveHint'),
+    btnNoteFontDec: $('btnNoteFontDec'),
+    btnNoteFontInc: $('btnNoteFontInc'),
     fsModal: $('fsModal'),
     fsWrap: $('fsWrap'),
     fsBaseCanvas: $('fsBaseCanvas'),
+    fsPptxLayer: $('fsPptxLayer'),
     fsOverlayCanvas: $('fsOverlayCanvas'),
     fsVeil: $('fsVeil'),
     fsPageInfo: $('fsPageInfo'),
     fsPrev: $('fsPrev'),
     fsNext: $('fsNext'),
+    fsMediaGroup: $('fsMediaGroup'),
+    fsReplayAnim: $('fsReplayAnim'),
+    fsMediaToggle: $('fsMediaToggle'),
+    fsMediaMute: $('fsMediaMute'),
     fsZoomOut: $('fsZoomOut'),
     fsZoomReset: $('fsZoomReset'),
     fsZoomIn: $('fsZoomIn'),
@@ -91,7 +110,7 @@
     remoteUrlPreview: $('remoteUrlPreview'),
     btnCopyUrl: $('btnCopyUrl'),
     toast: $('toast'),
-    // Remote (Split A/B + Sync All)
+    // Remote (Split A/B + Sync All + Integrated Bottom Notes)
     rmRoomStatus: $('rmRoomStatus'),
     rmModeSplit: $('rmModeSplit'),
     rmModeAll: $('rmModeAll'),
@@ -101,6 +120,14 @@
     rmJoinBtn: $('rmJoinBtn'),
     rmJoinError: $('rmJoinError'),
     rmSplitView: $('rmSplitView'),
+    rmNotesDock: $('rmNotesDock'),
+    rmNoteLabel: $('rmNoteLabel'),
+    rmNoteTabs: $('rmNoteTabs'),
+    rmNoteInput: $('rmNoteInput'),
+    rmNoteFontDec: $('rmNoteFontDec'),
+    rmNoteFontInc: $('rmNoteFontInc'),
+    rmMediaToggle: $('rmMediaToggle'),
+    rmMediaReplay: $('rmMediaReplay'),
     rmAllBar: $('rmAllBar'),
     rmAllPrev: $('rmAllPrev'),
     rmAllBlack: $('rmAllBlack'),
@@ -116,6 +143,8 @@
     tool: 'none',
     screens: [],
     notes: loadNotes(),
+    noteFontPx: loadFontPref(NOTE_FONT_KEY, 15),
+    rmNoteFontPx: loadFontPref(RM_NOTE_FONT_KEY, 15),
     strokes: {},
     laser: {},
     timer: { running: false, sec: 0, iv: null },
@@ -129,12 +158,14 @@
       peer: null,
       conn: null,
       displays: ['A', 'B'],
+      activeNoteDisplay: 'A',
       panes: {}
     }
   };
 
   const pdfDocs = new Map();
-  const memBuffers = new Map();
+  const pptxDocs = new Map();
+  const memBuffers = new Map(); // deckId -> { type, buffer }
   const popWins = new Map();
   const onlineProjectors = new Set();
   const displayCardEls = new Map();
@@ -151,6 +182,12 @@
   const fsScratchCanvas = document.createElement('canvas');
   const remoteEncCanvas = document.createElement('canvas');
   const remoteOutCanvas = document.createElement('canvas');
+
+  let stagePptxMedia = { videos: [], audios: [], mediaEls: [] };
+  let fsPptxMedia = { videos: [], audios: [], mediaEls: [] };
+  let lastStagePptxKey = '';
+  let lastFsPptxKey = '';
+  let rmNoteSyncTimer = null;
 
   let stageRect = null;
   let stageOrig = { w: 1920, h: 1080 };
@@ -234,6 +271,24 @@
   function isHighPriorityBusy() { return Boolean(stageTask || fsTask || remoteRenderQueue.size > 0 || (remoteRenderJob && remoteRenderJob.kind === 'live')); }
   function loadNotes() { try { return JSON.parse(localStorage.getItem(NOTES_KEY) || '{}'); } catch (_) { return {}; } }
   function saveNotes() { try { localStorage.setItem(NOTES_KEY, JSON.stringify(state.notes)); } catch (_) {} }
+  function loadFontPref(key, fallback) {
+    const n = Number(localStorage.getItem(key));
+    return Number.isFinite(n) && n >= 12 && n <= 30 ? n : fallback;
+  }
+  function applyNoteFontSizes() {
+    document.documentElement.style.setProperty('--note-font-size', `${state.noteFontPx}px`);
+    document.documentElement.style.setProperty('--rm-note-font-size', `${state.rmNoteFontPx}px`);
+  }
+  function changeNoteFont(isRemote, delta) {
+    if (isRemote) {
+      state.rmNoteFontPx = clamp(state.rmNoteFontPx + delta, 12, 28);
+      try { localStorage.setItem(RM_NOTE_FONT_KEY, String(state.rmNoteFontPx)); } catch (_) {}
+    } else {
+      state.noteFontPx = clamp(state.noteFontPx + delta, 12, 28);
+      try { localStorage.setItem(NOTE_FONT_KEY, String(state.noteFontPx)); } catch (_) {}
+    }
+    applyNoteFontSizes();
+  }
 
   function safeBoxSize(wrap) {
     if (!wrap) return { w: 0, h: 0 };
@@ -265,7 +320,7 @@
     return Math.max(1, Math.min(target, cap));
   }
 
-  function waitForGlobal(name, timeout = 12000) {
+  function waitForGlobal(name, timeout = 14000) {
     if (window[name]) return Promise.resolve(window[name]);
     return new Promise((resolve, reject) => {
       const t0 = Date.now();
@@ -280,6 +335,14 @@
     const lib = await waitForGlobal('pdfjsLib');
     lib.GlobalWorkerOptions.workerSrc = `${PDF_CDN}build/pdf.worker.min.js`;
     return lib;
+  }
+
+  async function ensurePptxLibs() {
+    const [JSZipLib, engine] = await Promise.all([
+      waitForGlobal('JSZip'),
+      waitForGlobal('SlideDeckPptx')
+    ]);
+    return { JSZipLib, engine };
   }
 
   function safeSendConn(conn, msg) {
@@ -376,6 +439,7 @@
   }
 
   async function dbPutDeck(rec) {
+    memBuffers.set(rec.id, { type: rec.type || 'pdf', buffer: rec.buffer.slice(0) });
     let db = null;
     try {
       db = await openDb();
@@ -386,7 +450,7 @@
         tx.onerror = () => reject(tx.error);
       });
     } catch (_) {
-      memBuffers.set(rec.id, rec.buffer.slice(0));
+      // Fallback already cached in memBuffers
     } finally {
       if (db) { try { db.close(); } catch (_) {} }
     }
@@ -415,6 +479,7 @@
       id: d.id,
       label: d.label,
       deckId: d.deckId,
+      deckType: deck ? (deck.type || 'pdf') : 'pdf',
       deckName: deck ? deck.name : '',
       page: d.page,
       total: deck ? deck.pageCount : 0,
@@ -439,6 +504,11 @@
     bc.postMessage({ type: 'LASER_UPDATE', displayId, laser: state.laser[displayId] || null });
   }
 
+  function sendMediaCmdToProjector(displayId, action, extra = {}) {
+    if (!bc) return;
+    bc.postMessage({ type: 'MEDIA_CMD', displayId, action, ...extra });
+  }
+
   function setupBroadcast() {
     if (!bc) return;
     bc.onmessage = (ev) => {
@@ -452,8 +522,8 @@
         onlineProjectors.delete(msg.displayId);
         renderDisplayCards(false);
       } else if (msg.type === 'REQUEST_DECK_BUFFER') {
-        const buf = memBuffers.get(msg.deckId);
-        if (buf) bc.postMessage({ type: 'DECK_BUFFER', deckId: msg.deckId, buffer: buf });
+        const entry = memBuffers.get(msg.deckId);
+        if (entry) bc.postMessage({ type: 'DECK_BUFFER', deckId: msg.deckId, deckType: entry.type, buffer: entry.buffer });
       } else if (msg.type === 'PROJECTOR_ACTION') {
         const d = getDisplayById(msg.displayId);
         if (!d) return;
@@ -494,53 +564,90 @@
     };
   }
 
-  // ================= DECK MANAGEMENT =================
-  async function addPdfFiles(fileList) {
-    const files = Array.from(fileList || []).filter((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
-    if (!files.length) { showToast('กรุณาเลือกไฟล์ PDF เท่านั้น'); return; }
+  // ================= DECK MANAGEMENT (PDF + PPTX) =================
+  function assignNewDeckIfEmpty(deck, isSingleFile) {
+    let assignedActive = false;
+    for (const d of state.displays) {
+      if (!d.deckId) {
+        d.deckId = deck.id;
+        d.page = 1;
+        d.total = deck.pageCount;
+        d.zoom = 1;
+        d.panX = 0;
+        d.panY = 0;
+        if (d.id === state.activeDisplayId) assignedActive = true;
+        syncProjector(d);
+      }
+    }
+    if (!assignedActive && isSingleFile) {
+      const ad = getActiveDisplay();
+      ad.deckId = deck.id;
+      ad.page = 1;
+      ad.total = deck.pageCount;
+      ad.zoom = 1;
+      ad.panX = 0;
+      ad.panY = 0;
+      syncProjector(ad);
+    }
+  }
 
-    let lib;
-    try { lib = await ensurePdfLib(); } catch (_) { showToast('โหลดตัวอ่าน PDF ไม่สำเร็จ'); return; }
+  async function addPresentationFiles(fileList) {
+    const all = Array.from(fileList || []);
+    const files = all.filter((f) =>
+      f.type === 'application/pdf' || /\.pdf$/i.test(f.name) ||
+      /\.pptx$/i.test(f.name) || f.type === 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    );
+    if (!files.length) { showToast('กรุณาเลือกไฟล์ PDF หรือ PPTX เท่านั้น'); return; }
 
     for (const file of files) {
+      const isPptx = /\.pptx$/i.test(file.name) || file.type === 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
       try {
         const raw = await file.arrayBuffer();
-        const doc = await lib.getDocument({
-          data: new Uint8Array(raw.slice(0)),
-          cMapUrl: `${PDF_CDN}cmaps/`,
-          cMapPacked: true,
-          standardFontDataUrl: `${PDF_CDN}standard_fonts/`,
-          useSystemFonts: true
-        }).promise;
         const id = `deck_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        await dbPutDeck({ id, name: file.name, size: file.size, pageCount: doc.numPages, buffer: raw });
-        pdfDocs.set(id, doc);
-        state.decks.push({ id, name: file.name, size: file.size, pageCount: doc.numPages });
 
-        let assignedActive = false;
-        for (const d of state.displays) {
-          if (!d.deckId) {
-            d.deckId = id;
-            d.page = 1;
-            d.total = doc.numPages;
-            d.zoom = 1;
-            d.panX = 0;
-            d.panY = 0;
-            if (d.id === state.activeDisplayId) assignedActive = true;
-            syncProjector(d);
-          }
+        if (isPptx) {
+          showToast(`กำลังอ่านไฟล์ ${file.name}...`);
+          const { JSZipLib, engine } = await ensurePptxLibs();
+          const pptxDoc = await engine.loadPptx(raw.slice(0), JSZipLib);
+          if (!pptxDoc.numPages) throw new Error('ไม่พบสไลด์ในไฟล์ PPTX');
+
+          await dbPutDeck({ id, name: file.name, size: file.size, type: 'pptx', pageCount: pptxDoc.numPages, buffer: raw });
+          pptxDocs.set(id, pptxDoc);
+
+          // Auto-import embedded PowerPoint speaker notes into the bottom script panel
+          let importedNotes = 0;
+          pptxDoc.slides.forEach((sl) => {
+            if (sl.notes && sl.notes.trim()) {
+              const nk = `${id}:${sl.num}`;
+              if (!state.notes[nk]) {
+                state.notes[nk] = sl.notes.trim();
+                importedNotes++;
+              }
+            }
+          });
+          if (importedNotes > 0) saveNotes();
+
+          const deck = { id, name: file.name, size: file.size, type: 'pptx', pageCount: pptxDoc.numPages };
+          state.decks.push(deck);
+          assignNewDeckIfEmpty(deck, files.length === 1);
+          const noteSuffix = importedNotes > 0 ? ` · นำเข้าโน้ต ${importedNotes} หน้า` : '';
+          showToast(`เพิ่ม PPTX ${file.name} (${pptxDoc.numPages} สไลด์${noteSuffix})`);
+        } else {
+          const lib = await ensurePdfLib();
+          const doc = await lib.getDocument({
+            data: new Uint8Array(raw.slice(0)),
+            cMapUrl: `${PDF_CDN}cmaps/`,
+            cMapPacked: true,
+            standardFontDataUrl: `${PDF_CDN}standard_fonts/`,
+            useSystemFonts: true
+          }).promise;
+          await dbPutDeck({ id, name: file.name, size: file.size, type: 'pdf', pageCount: doc.numPages, buffer: raw });
+          pdfDocs.set(id, doc);
+          const deck = { id, name: file.name, size: file.size, type: 'pdf', pageCount: doc.numPages };
+          state.decks.push(deck);
+          assignNewDeckIfEmpty(deck, files.length === 1);
+          showToast(`เพิ่ม PDF ${file.name} (${doc.numPages} หน้า)`);
         }
-        if (!assignedActive && files.length === 1) {
-          const ad = getActiveDisplay();
-          ad.deckId = id;
-          ad.page = 1;
-          ad.total = doc.numPages;
-          ad.zoom = 1;
-          ad.panX = 0;
-          ad.panY = 0;
-          syncProjector(ad);
-        }
-        showToast(`เพิ่มไฟล์ ${file.name} (${doc.numPages} หน้า)`);
       } catch (err) {
         console.error(err);
         showToast(`เปิดไฟล์ ${file.name} ไม่ได้`);
@@ -558,8 +665,10 @@
     if (idx === -1) return;
     const removed = state.decks.splice(idx, 1)[0];
 
-    const doc = pdfDocs.get(deckId);
-    if (doc) { try { doc.destroy(); } catch (_) {} pdfDocs.delete(deckId); }
+    const pdfDoc = pdfDocs.get(deckId);
+    if (pdfDoc) { try { pdfDoc.destroy(); } catch (_) {} pdfDocs.delete(deckId); }
+    const pptxDoc = pptxDocs.get(deckId);
+    if (pptxDoc) { try { pptxDoc.destroy(); } catch (_) {} pptxDocs.delete(deckId); }
     clearRemoteCacheForDeck(deckId);
     await dbDeleteDeck(deckId);
 
@@ -773,10 +882,125 @@
     }
   }
 
-  function scheduleNextPreview(d, doc) {
+  function positionPptxLayer(layerEl, rect) {
+    if (!layerEl || !rect) return;
+    layerEl.style.left = `${rect.left}px`;
+    layerEl.style.top = `${rect.top}px`;
+    layerEl.style.width = `${rect.drawW}px`;
+    layerEl.style.height = `${rect.drawH}px`;
+    layerEl.style.transformOrigin = '';
+    layerEl.style.transform = '';
+  }
+
+  function clearPptxLayer(layerEl, isFs) {
+    if (!layerEl) return;
+    layerEl.classList.add('hidden');
+    layerEl.innerHTML = '';
+    if (isFs) { fsPptxMedia = { videos: [], audios: [], mediaEls: [] }; lastFsPptxKey = ''; }
+    else { stagePptxMedia = { videos: [], audios: [], mediaEls: [] }; lastStagePptxKey = ''; }
+  }
+
+  function getActivePptxMedia() {
+    return !dom.fsModal.classList.contains('hidden') ? fsPptxMedia : stagePptxMedia;
+  }
+
+  function getActivePptxSlideInfo(d) {
+    if (!d || !d.deckId) return null;
+    const deck = getDeckById(d.deckId);
+    if (!deck || deck.type !== 'pptx') return null;
+    const doc = pptxDocs.get(deck.id);
+    if (!doc) return null;
+    return doc.getSlide(d.page);
+  }
+
+  function updateMediaBarUi(d) {
+    const slide = getActivePptxSlideInfo(d);
+    const media = getActivePptxMedia();
+    const hasMedia = Boolean(media.mediaEls && media.mediaEls.length > 0);
+    const hasAnim = Boolean(slide && (slide.hasAnim || slide.hasGif));
+    const showBar = Boolean(slide && (hasMedia || hasAnim));
+
+    dom.pptxMediaBar.classList.toggle('hidden', !showBar);
+    dom.btnReplayAnim.classList.toggle('hidden', !hasAnim);
+    dom.btnMediaToggle.classList.toggle('hidden', !hasMedia);
+    dom.btnMediaMute.classList.toggle('hidden', !hasMedia);
+
+    dom.fsMediaGroup.classList.toggle('hidden', !showBar);
+    dom.fsReplayAnim.classList.toggle('hidden', !hasAnim);
+    dom.fsMediaToggle.classList.toggle('hidden', !hasMedia);
+    dom.fsMediaMute.classList.toggle('hidden', !hasMedia);
+
+    if (dom.stageMediaBadge) {
+      if (!slide) {
+        dom.stageMediaBadge.classList.add('hidden');
+      } else if (slide.hasVideo) {
+        dom.stageMediaBadge.textContent = 'วิดีโอ';
+        dom.stageMediaBadge.classList.remove('hidden');
+      } else if (slide.hasGif) {
+        dom.stageMediaBadge.textContent = 'GIF';
+        dom.stageMediaBadge.classList.remove('hidden');
+      } else if (slide.hasAnim) {
+        dom.stageMediaBadge.textContent = 'แอนิเมชัน';
+        dom.stageMediaBadge.classList.remove('hidden');
+      } else {
+        dom.stageMediaBadge.classList.add('hidden');
+      }
+    }
+
+    if (hasMedia) {
+      const playing = media.mediaEls.some((m) => !m.paused && !m.ended);
+      const muted = media.mediaEls.every((m) => m.muted);
+      const toggleLabel = playing ? '⏸ หยุด' : '▶ วิดีโอ';
+      const muteLabel = muted ? 'ปิดเสียง' : 'เสียงเปิด';
+      dom.btnMediaToggle.textContent = toggleLabel;
+      dom.btnMediaMute.textContent = muteLabel;
+      dom.fsMediaToggle.textContent = toggleLabel;
+      dom.fsMediaMute.textContent = muteLabel;
+    }
+  }
+
+  function executeMediaAction(display, action, extra = {}) {
+    if (!display) return;
+    if (action === 'REPLAY') {
+      if (display.id === state.activeDisplayId && !state.remoteActive) {
+        if (!dom.fsModal.classList.contains('hidden')) { lastFsPptxKey = ''; renderFullscreenStage(true); }
+        else { lastStagePptxKey = ''; renderMainStage(true); }
+      }
+      sendMediaCmdToProjector(display.id, 'REPLAY');
+      return;
+    }
+    const isActiveLocal = display.id === state.activeDisplayId && !state.remoteActive;
+    if (isActiveLocal) {
+      const els = getActivePptxMedia().mediaEls || [];
+      if (action === 'PLAY') els.forEach((m) => m.play?.().catch(() => {}));
+      else if (action === 'PAUSE') els.forEach((m) => m.pause?.());
+      else if (action === 'TOGGLE') {
+        const anyPlaying = els.some((m) => !m.paused && !m.ended);
+        els.forEach((m) => { if (anyPlaying) m.pause?.(); else m.play?.().catch(() => {}); });
+      } else if (action === 'MUTE') {
+        const nextMute = typeof extra.muted === 'boolean' ? extra.muted : !els.every((m) => m.muted);
+        els.forEach((m) => { m.muted = nextMute; });
+      }
+      updateMediaBarUi(display);
+    }
+    sendMediaCmdToProjector(display.id, action, extra);
+  }
+
+  function getDeckDocEntry(deck) {
+    if (!deck) return null;
+    if (deck.type === 'pptx') {
+      const doc = pptxDocs.get(deck.id);
+      return doc ? { kind: 'pptx', doc } : null;
+    }
+    const doc = pdfDocs.get(deck.id);
+    return doc ? { kind: 'pdf', doc } : null;
+  }
+
+  function scheduleNextPreview(d, entry) {
     cancelNextPreview();
-    if (!doc || d.page >= doc.numPages) {
-      dom.nextPreviewLabel.textContent = doc ? 'หน้าสุดท้าย' : '—';
+    const total = entry ? entry.doc.numPages : 0;
+    if (!entry || d.page >= total) {
+      dom.nextPreviewLabel.textContent = entry ? 'หน้าสุดท้าย' : '—';
       const ctx = dom.nextPreviewCanvas.getContext('2d');
       ctx.clearRect(0, 0, dom.nextPreviewCanvas.width, dom.nextPreviewCanvas.height);
       return;
@@ -791,12 +1015,12 @@
         nextPreviewTimer = setTimeout(() => {
           const latest = getActiveDisplay();
           if (!latest || latest.deckId !== targetDeckId || latest.page !== targetPage) return;
-          renderNextPreview(latest, doc);
+          renderNextPreview(latest, entry);
         }, 320);
         return;
       }
-      renderNextPreview(cur, doc);
-    }, 300);
+      renderNextPreview(cur, entry);
+    }, 260);
   }
 
   function updateStageHeaderAndButtons(d) {
@@ -820,25 +1044,110 @@
     dom.fsWrap.classList.toggle('can-pan', state.tool !== 'laser' && d.zoom > 1.001);
     dom.fsWrap.classList.toggle('tool-laser', state.tool === 'laser');
     dom.noteInput.value = deck ? (state.notes[strokeKey(d)] || '') : '';
+    if (dom.noteTargetLabel) {
+      dom.noteTargetLabel.textContent = deck ? `${d.label} · หน้า ${d.page}/${deck.pageCount}` : d.label;
+    }
+    updateMediaBarUi(d);
   }
 
-  function renderMainStage() {
+  function renderPptxStage({ d, deck, pptxDoc, canvas, layerEl, overlayCanvas, wrap, surround, isFullscreen, setRect, setOrig, drawOverlayFn, forceReplay }) {
+    const { w: stageW, h: stageH } = safeBoxSize(wrap);
+    if (stageW < 10 || stageH < 10) return;
+
+    const slide = pptxDoc.getSlide(d.page);
+    if (!slide) return;
+
+    // Clear PDF canvas softly with surround background
+    const ctx = canvas.getContext('2d');
+    if (canvas.width !== 2 || canvas.height !== 2) { canvas.width = 2; canvas.height = 2; }
+    ctx.fillStyle = surround;
+    ctx.fillRect(0, 0, 2, 2);
+    canvas.style.transform = '';
+
+    setOrig({ w: slide.width, h: slide.height });
+    const rect = computeRect(stageW, stageH, slide.width, slide.height, d.zoom, d.panX, d.panY);
+    positionPptxLayer(layerEl, rect);
+    layerEl.classList.remove('hidden');
+    if (overlayCanvas) { overlayCanvas.style.transform = ''; overlayCanvas.style.transformOrigin = ''; }
+
+    const prevKey = isFullscreen ? lastFsPptxKey : lastStagePptxKey;
+    const sizeKey = `${d.deckId}:${slide.num}:${Math.round(rect.drawW)}x${Math.round(rect.drawH)}`;
+    const isNewSlide = Boolean(forceReplay || !prevKey.startsWith(`${d.deckId}:${slide.num}:`));
+    if (forceReplay || sizeKey !== prevKey) {
+      const media = window.SlideDeckPptx.renderSlideDom(slide, layerEl, {
+        playAnimations: isNewSlide,
+        playTransition: isNewSlide,
+        interactiveMedia: true,
+        mutedDefault: false,
+        onMediaEvent: () => updateMediaBarUi(d)
+      });
+      if (isFullscreen) { fsPptxMedia = media; lastFsPptxKey = sizeKey; }
+      else { stagePptxMedia = media; lastStagePptxKey = sizeKey; }
+    }
+
+    setRect(rect);
+    if (drawOverlayFn) drawOverlayFn();
+    updateMediaBarUi(d);
+
+    // Push snapshot preview to connected remotes cleanly
+    if (Math.abs(d.zoom - 1) < 0.01 && state.remoteConns.size > 0) {
+      const key = `${d.deckId}:${d.page}`;
+      let dataUrl = remotePreviewCache.get(key) || null;
+      if (!dataUrl && !remoteRenderBusy) {
+        window.SlideDeckPptx.renderSlideToCanvas(slide, remoteEncCanvas, 680, Math.round(680 * (slide.height / slide.width)), STAGE_SURROUND);
+        dataUrl = encodeCanvasToSafeJpeg(remoteEncCanvas, 0, 0, remoteEncCanvas.width, remoteEncCanvas.height);
+        if (dataUrl) setRemotePreviewCache(key, dataUrl);
+      }
+      if (dataUrl) {
+        for (const disp of state.displays) {
+          if (disp.deckId === d.deckId && disp.page === d.page) {
+            const fb = remoteFallbackTimers.get(disp.id);
+            if (fb) { clearTimeout(fb); remoteFallbackTimers.delete(disp.id); }
+            remoteRenderQueue.delete(disp.id);
+            sendRemotePayload(disp, dataUrl, ++remotePreviewSeq, null);
+          }
+        }
+        scheduleIdleRemotePrefetch();
+      } else {
+        queueRemoteRender(d.id, ++remotePreviewSeq, null);
+      }
+    }
+  }
+
+  function renderMainStage(forceReplay = false) {
     if (state.remoteActive) return;
     cancelNextPreview();
     const d = getActiveDisplay();
     const deck = getDeckById(d.deckId);
+    const entry = getDeckDocEntry(deck);
     updateStageHeaderAndButtons(d);
 
-    const doc = deck ? pdfDocs.get(deck.id) : null;
     if (!dom.fsModal.classList.contains('hidden')) {
-      renderFullscreenStage();
-      scheduleNextPreview(d, doc);
+      renderFullscreenStage(forceReplay);
+      scheduleNextPreview(d, entry);
       return;
     }
 
     lastStageSize = safeBoxSize(dom.stageWrap);
+
+    if (entry && entry.kind === 'pptx') {
+      if (stageTask) { try { stageTask.cancel(); } catch (_) {} stageTask = null; }
+      renderPptxStage({
+        d, deck, pptxDoc: entry.doc,
+        canvas: dom.baseCanvas, layerEl: dom.pptxLayer, overlayCanvas: dom.overlayCanvas,
+        wrap: dom.stageWrap, surround: STAGE_SURROUND, isFullscreen: false,
+        setRect: (r) => { stageRect = r; if (r) { d.panX = r.panX; d.panY = r.panY; } },
+        setOrig: (o) => { stageOrig = o; },
+        drawOverlayFn: () => drawOverlayLayer(dom.overlayCanvas, dom.stageWrap, stageRect, d),
+        forceReplay
+      });
+      scheduleNextPreview(d, entry);
+      return;
+    }
+
+    clearPptxLayer(dom.pptxLayer, false);
     renderPdfToCanvas({
-      doc,
+      doc: entry ? entry.doc : null,
       deckId: d.deckId,
       pageNum: d.page,
       canvas: dom.baseCanvas,
@@ -848,7 +1157,7 @@
       zoom: d.zoom,
       panX: d.panX,
       panY: d.panY,
-      surround: '#0c0c10',
+      surround: STAGE_SURROUND,
       isFullscreen: false,
       genRef: { next: () => ++stageGen, current: () => stageGen },
       taskRef: {
@@ -865,14 +1174,15 @@
       onDone: handleHostRenderedForRemote
     });
 
-    scheduleNextPreview(d, doc);
+    scheduleNextPreview(d, entry);
   }
 
-  function renderFullscreenStage() {
+  function renderFullscreenStage(forceReplay = false) {
     if (state.remoteActive) return;
     cancelNextPreview();
     const d = getActiveDisplay();
     const deck = getDeckById(d.deckId);
+    const entry = getDeckDocEntry(deck);
     dom.fsPageInfo.textContent = deck ? `${d.page} / ${deck.pageCount}` : '0 / 0';
     dom.fsZoomReset.textContent = `${Math.round(d.zoom * 100)}%`;
     dom.fsLock.classList.toggle('is-active', d.locked);
@@ -883,9 +1193,24 @@
     dom.fsVeil.classList.toggle('veil-white', d.white && !d.black);
 
     lastFsSize = safeBoxSize(dom.fsWrap);
-    const doc = deck ? pdfDocs.get(deck.id) : null;
+
+    if (entry && entry.kind === 'pptx') {
+      if (fsTask) { try { fsTask.cancel(); } catch (_) {} fsTask = null; }
+      renderPptxStage({
+        d, deck, pptxDoc: entry.doc,
+        canvas: dom.fsBaseCanvas, layerEl: dom.fsPptxLayer, overlayCanvas: dom.fsOverlayCanvas,
+        wrap: dom.fsWrap, surround: FS_SURROUND, isFullscreen: true,
+        setRect: (r) => { fsRect = r; if (r) { d.panX = r.panX; d.panY = r.panY; } },
+        setOrig: (o) => { fsOrig = o; },
+        drawOverlayFn: () => drawOverlayLayer(dom.fsOverlayCanvas, dom.fsWrap, fsRect, d),
+        forceReplay
+      });
+      return;
+    }
+
+    clearPptxLayer(dom.fsPptxLayer, true);
     renderPdfToCanvas({
-      doc,
+      doc: entry ? entry.doc : null,
       deckId: d.deckId,
       pageNum: d.page,
       canvas: dom.fsBaseCanvas,
@@ -895,7 +1220,7 @@
       zoom: d.zoom,
       panX: d.panX,
       panY: d.panY,
-      surround: '#000000',
+      surround: FS_SURROUND,
       isFullscreen: true,
       genRef: { next: () => ++fsGen, current: () => fsGen },
       taskRef: {
@@ -913,27 +1238,32 @@
     });
   }
 
-  async function renderNextPreview(d, doc) {
+  async function renderNextPreview(d, entry) {
     const canvas = dom.nextPreviewCanvas;
     const ctx = canvas.getContext('2d');
     const nextGenId = ++nextGen;
     if (nextTask) { try { nextTask.cancel(); } catch (_) {} nextTask = null; }
-    if (!doc || d.page >= doc.numPages) {
-      dom.nextPreviewLabel.textContent = doc ? 'หน้าสุดท้าย' : '—';
+    if (!entry || d.page >= entry.doc.numPages) {
+      dom.nextPreviewLabel.textContent = entry ? 'หน้าสุดท้าย' : '—';
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       return;
     }
     dom.nextPreviewLabel.textContent = `หน้า ${d.page + 1}`;
+    const w = 320;
+    const h = 180;
+    if (entry.kind === 'pptx') {
+      const slide = entry.doc.getSlide(d.page + 1);
+      window.SlideDeckPptx.renderSlideToCanvas(slide, canvas, w, h, STAGE_SURROUND);
+      return;
+    }
     try {
-      const page = await doc.getPage(d.page + 1);
+      const page = await entry.doc.getPage(d.page + 1);
       if (nextGenId !== nextGen) return;
-      const w = 320;
-      const h = 180;
       const vp0 = page.getViewport({ scale: 1 });
       const scale = Math.min(w / vp0.width, h / vp0.height);
       const vp = page.getViewport({ scale });
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-      ctx.fillStyle = '#0c0c10';
+      ctx.fillStyle = STAGE_SURROUND;
       ctx.fillRect(0, 0, w, h);
       const tx = Math.round((w - vp.width) / 2);
       const ty = Math.round((h - vp.height) / 2);
@@ -947,8 +1277,8 @@
     }
   }
 
-  function enqueueThumb(canvas, doc, pageNum, maxWidth = 110) {
-    thumbQueue.push({ canvas, doc, pageNum, maxWidth });
+  function enqueueThumb(canvas, entry, pageNum, maxWidth = 110) {
+    thumbQueue.push({ canvas, entry, pageNum, maxWidth });
     if (!thumbRunning) pumpThumbs();
   }
 
@@ -960,21 +1290,29 @@
         continue;
       }
       const job = thumbQueue.shift();
-      if (!job.canvas.isConnected) continue;
+      if (!job.canvas.isConnected || !job.entry) continue;
       try {
-        const page = await job.doc.getPage(job.pageNum);
-        if (!job.canvas.isConnected) continue;
-        const vp0 = page.getViewport({ scale: 1 });
-        const scale = job.maxWidth / Math.max(1, vp0.width);
-        const vp = page.getViewport({ scale });
-        job.canvas.width = Math.max(1, Math.round(vp.width));
-        job.canvas.height = Math.max(1, Math.round(vp.height));
-        const ctx = job.canvas.getContext('2d', { alpha: false });
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, job.canvas.width, job.canvas.height);
-        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        if (job.entry.kind === 'pptx') {
+          const slide = job.entry.doc.getSlide(job.pageNum);
+          if (slide) {
+            const th = Math.max(1, Math.round(job.maxWidth * (slide.height / slide.width)));
+            window.SlideDeckPptx.renderSlideToCanvas(slide, job.canvas, job.maxWidth, th, '#ffffff');
+          }
+        } else {
+          const page = await job.entry.doc.getPage(job.pageNum);
+          if (!job.canvas.isConnected) continue;
+          const vp0 = page.getViewport({ scale: 1 });
+          const scale = job.maxWidth / Math.max(1, vp0.width);
+          const vp = page.getViewport({ scale });
+          job.canvas.width = Math.max(1, Math.round(vp.width));
+          job.canvas.height = Math.max(1, Math.round(vp.height));
+          const ctx = job.canvas.getContext('2d', { alpha: false });
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, job.canvas.width, job.canvas.height);
+          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        }
       } catch (_) {}
-      await new Promise((r) => setTimeout(r, 45));
+      await new Promise((r) => setTimeout(r, 35));
     }
     thumbRunning = false;
   }
@@ -986,7 +1324,7 @@
 
     if (!state.decks.length) {
       deckItemEls.clear();
-      dom.deckList.innerHTML = '<div class="muted-empty">ยังไม่มีไฟล์ — กด “+ เพิ่มไฟล์ PDF” หรือลากไฟล์มาวาง</div>';
+      dom.deckList.innerHTML = '<div class="muted-empty">ยังไม่มีไฟล์ — กด “+ เพิ่มไฟล์ PDF / PPTX” หรือลากไฟล์มาวาง</div>';
       return;
     }
 
@@ -1001,12 +1339,16 @@
     deckItemEls.clear();
     dom.deckList.innerHTML = '';
     state.decks.forEach((deck) => {
+      const isPptx = deck.type === 'pptx';
       const item = document.createElement('div');
       item.className = `deck-item${ad.deckId === deck.id ? ' active' : ''}`;
       item.innerHTML = `
         <div class="deck-item-info">
           <div class="deck-item-name" title="${escapeHtml(deck.name)}">${escapeHtml(deck.name)}</div>
-          <div class="deck-item-meta">${deck.pageCount} หน้า</div>
+          <div class="deck-item-meta">
+            <span class="type-tag${isPptx ? ' pptx' : ''}">${isPptx ? 'PPTX' : 'PDF'}</span>
+            <span>${deck.pageCount} ${isPptx ? 'สไลด์' : 'หน้า'}</span>
+          </div>
         </div>
         <button class="btn-danger-icon" type="button" title="ลบไฟล์นี้">✕</button>
       `;
@@ -1027,11 +1369,11 @@
     if (!deck) {
       if (slideThumbObserver) { slideThumbObserver.disconnect(); slideThumbObserver = null; }
       dom.slideList.dataset.deckId = '';
-      dom.slideList.innerHTML = '<div class="muted-empty">เลือกไฟล์ PDF เพื่อดูรายการหน้า</div>';
+      dom.slideList.innerHTML = '<div class="muted-empty">เลือกไฟล์ PDF / PPTX เพื่อดูรายการหน้า</div>';
       return;
     }
-    const doc = pdfDocs.get(deck.id);
-    if (!doc) return;
+    const entry = getDeckDocEntry(deck);
+    if (!entry) return;
 
     if (dom.slideList.dataset.deckId === deck.id && dom.slideList.children.length === deck.pageCount) {
       Array.from(dom.slideList.children).forEach((el, idx) => {
@@ -1047,15 +1389,15 @@
 
     if ('IntersectionObserver' in window) {
       slideThumbObserver = new IntersectionObserver((entries) => {
-        entries.forEach((entry) => {
-          if (!entry.isIntersecting) return;
-          const row = entry.target;
+        entries.forEach((ent) => {
+          if (!ent.isIntersecting) return;
+          const row = ent.target;
           if (row.dataset.thumbQueued === '1') return;
           row.dataset.thumbQueued = '1';
           slideThumbObserver.unobserve(row);
           const canvas = row.querySelector('canvas');
           const pNum = Number(row.dataset.page);
-          if (canvas && pNum >= 1) enqueueThumb(canvas, doc, pNum, 110);
+          if (canvas && pNum >= 1) enqueueThumb(canvas, entry, pNum, 120);
         });
       }, { root: dom.slideList, rootMargin: '160px 0px' });
     }
@@ -1065,10 +1407,20 @@
       const row = document.createElement('div');
       row.className = `slide-item${p === d.page ? ' active' : ''}`;
       row.dataset.page = String(p);
+      let badgeHtml = '';
+      if (entry.kind === 'pptx') {
+        const sl = entry.doc.getSlide(p);
+        if (sl?.hasVideo) badgeHtml = '<span class="slide-media-badge">วิดีโอ</span>';
+        else if (sl?.hasGif) badgeHtml = '<span class="slide-media-badge">GIF</span>';
+        else if (sl?.hasAnim) badgeHtml = '<span class="slide-media-badge">ANIM</span>';
+      }
       row.innerHTML = `
         <div class="slide-thumb"><canvas></canvas></div>
         <div>
-          <div class="slide-item-title">หน้า ${p}</div>
+          <div class="slide-item-title-row">
+            <span class="slide-item-title">หน้า ${p}</span>
+            ${badgeHtml}
+          </div>
           <div class="slide-item-sub">${escapeHtml(deck.name)}</div>
         </div>
       `;
@@ -1087,7 +1439,7 @@
     dom.slideList.appendChild(frag);
     Array.from(dom.slideList.children).forEach((row, idx) => {
       if (slideThumbObserver) slideThumbObserver.observe(row);
-      else if (idx < 10) enqueueThumb(row.querySelector('canvas'), doc, idx + 1, 110);
+      else if (idx < 10) enqueueThumb(row.querySelector('canvas'), entry, idx + 1, 120);
     });
   }
 
@@ -1285,17 +1637,23 @@
       return;
     }
 
-    // Smooth 60fps GPU preview while wheel-scrolling, crisp vector re-render 150ms after stop
+    // Smooth 60fps GPU preview while wheel-scrolling, crisp re-render 150ms after stop
     if (baseEl && rectObj.drawW > 0) {
       const preview = computeRect(stageW, stageH, origObj.w, origObj.h, z, panX, panY);
       const s = preview.drawW / rectObj.drawW;
       const tx = preview.left - rectObj.left * s;
       const ty = preview.top - rectObj.top * s;
+      const xform = `translate3d(${tx}px, ${ty}px, 0) scale(${s})`;
       baseEl.style.transformOrigin = '0 0';
-      baseEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${s})`;
+      baseEl.style.transform = xform;
+      const pptxEl = wrapEl === dom.fsWrap ? dom.fsPptxLayer : dom.pptxLayer;
+      if (pptxEl && !pptxEl.classList.contains('hidden')) {
+        pptxEl.style.transformOrigin = '0 0';
+        pptxEl.style.transform = xform;
+      }
       if (overlayEl) {
         overlayEl.style.transformOrigin = '0 0';
-        overlayEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${s})`;
+        overlayEl.style.transform = xform;
       }
     }
 
@@ -1363,6 +1721,7 @@
   // ================= STAGE POINTERS =================
   function bindStagePointers(wrapEl, overlayEl, baseEl, getRect, getOrig, isFullscreen) {
     if (!wrapEl) return;
+    const pptxEl = isFullscreen ? dom.fsPptxLayer : dom.pptxLayer;
     let draggingPan = null;
     let drawing = null;
     let lastLaserTs = 0;
@@ -1375,6 +1734,7 @@
     }, { passive: false });
 
     wrapEl.addEventListener('dblclick', (e) => {
+      if (e.target.closest('video, audio')) return;
       const d = getActiveDisplay();
       if (!d.deckId || state.tool === 'pen') return;
       if (d.zoom > 1.05) setZoomAt(d, 1, undefined, undefined, wrapEl, baseEl, overlayEl, getRect(), getOrig(), true);
@@ -1382,6 +1742,7 @@
     });
 
     wrapEl.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('video, audio') && state.tool === 'none') return;
       const d = getActiveDisplay();
       const rect = getRect();
       if (!d.deckId || !rect) return;
@@ -1392,7 +1753,7 @@
         const y = clamp((e.clientY - box.top - rect.top) / rect.drawH, 0, 1);
         const key = strokeKey(d);
         if (!state.strokes[key]) state.strokes[key] = [];
-        drawing = { color: '#ef4444', width: 0.004, points: [{ x, y }] };
+        drawing = { color: '#dc2626', width: 0.004, points: [{ x, y }] };
         state.strokes[key].push(drawing);
         wrapEl.setPointerCapture?.(e.pointerId);
         drawOverlayLayer(overlayEl, wrapEl, rect, d);
@@ -1428,10 +1789,15 @@
         const newY = clamp(draggingPan.panY + dy / Math.max(1, draggingPan.fitH), -maxPan, maxPan);
         const vdx = (newX - draggingPan.panX) * draggingPan.fitW;
         const vdy = (newY - draggingPan.panY) * draggingPan.fitH;
+        const t = `translate3d(${vdx}px, ${vdy}px, 0)`;
         baseEl.style.transformOrigin = '0 0';
-        baseEl.style.transform = `translate3d(${vdx}px, ${vdy}px, 0)`;
+        baseEl.style.transform = t;
+        if (pptxEl && !pptxEl.classList.contains('hidden')) {
+          pptxEl.style.transformOrigin = '0 0';
+          pptxEl.style.transform = t;
+        }
         overlayEl.style.transformOrigin = '0 0';
-        overlayEl.style.transform = `translate3d(${vdx}px, ${vdy}px, 0)`;
+        overlayEl.style.transform = t;
         d.panX = newX;
         d.panY = newY;
         return;
@@ -1478,9 +1844,9 @@
   function openSlideSorter() {
     const d = getActiveDisplay();
     const deck = getDeckById(d.deckId);
-    if (!deck) { showToast('ยังไม่มีไฟล์ PDF'); return; }
-    const doc = pdfDocs.get(deck.id);
-    if (!doc) return;
+    if (!deck) { showToast('ยังไม่มีไฟล์ PDF หรือ PPTX'); return; }
+    const entry = getDeckDocEntry(deck);
+    if (!entry) return;
 
     if (sorterThumbObserver) { sorterThumbObserver.disconnect(); sorterThumbObserver = null; }
     dom.sorterTitle.textContent = `ภาพรวมสไลด์ — ${deck.name} (${deck.pageCount} หน้า)`;
@@ -1489,15 +1855,15 @@
 
     if ('IntersectionObserver' in window) {
       sorterThumbObserver = new IntersectionObserver((entries) => {
-        entries.forEach((entry) => {
-          if (!entry.isIntersecting) return;
-          const card = entry.target;
+        entries.forEach((ent) => {
+          if (!ent.isIntersecting) return;
+          const card = ent.target;
           if (card.dataset.thumbQueued === '1') return;
           card.dataset.thumbQueued = '1';
           sorterThumbObserver.unobserve(card);
           const canvas = card.querySelector('canvas');
           const pNum = Number(card.dataset.page);
-          if (canvas && pNum >= 1) enqueueThumb(canvas, doc, pNum, 220);
+          if (canvas && pNum >= 1) enqueueThumb(canvas, entry, pNum, 220);
         });
       }, { root: dom.sorterGrid, rootMargin: '220px 0px' });
     }
@@ -1523,7 +1889,7 @@
     dom.sorterGrid.appendChild(frag);
     Array.from(dom.sorterGrid.children).forEach((card, idx) => {
       if (sorterThumbObserver) sorterThumbObserver.observe(card);
-      else if (idx < 20) enqueueThumb(card.querySelector('canvas'), doc, idx + 1, 220);
+      else if (idx < 20) enqueueThumb(card.querySelector('canvas'), entry, idx + 1, 220);
     });
   }
 
@@ -1548,7 +1914,7 @@
     dom.qrBox.innerHTML = '';
     try {
       const QR = await waitForGlobal('QRCode');
-      new QR(dom.qrBox, { text: url, width: 174, height: 174, colorDark: '#09090b', colorLight: '#ffffff', correctLevel: QR.CorrectLevel.M });
+      new QR(dom.qrBox, { text: url, width: 174, height: 174, colorDark: '#1c1f24', colorLight: '#ffffff', correctLevel: QR.CorrectLevel.M });
     } catch (_) {
       dom.qrBox.textContent = 'สร้าง QR ไม่สำเร็จ';
     }
@@ -1605,9 +1971,11 @@
 
   function buildMetaFields(d) {
     const deck = getDeckById(d.deckId);
+    const slide = deck && deck.type === 'pptx' ? pptxDocs.get(deck.id)?.getSlide(d.page) : null;
     return {
       displayId: d.id,
       deckId: d.deckId || '',
+      deckType: deck ? (deck.type || 'pdf') : 'pdf',
       page: deck ? d.page : 0,
       total: deck ? deck.pageCount : 0,
       zoom: d.zoom,
@@ -1615,6 +1983,8 @@
       panY: d.panY,
       locked: d.locked,
       black: d.black,
+      hasVideo: Boolean(slide && (slide.hasVideo || slide.hasAudio)),
+      hasAnim: Boolean(slide && (slide.hasAnim || slide.hasGif)),
       note: deck ? (state.notes[strokeKey(d)] || '') : ''
     };
   }
@@ -1798,9 +2168,26 @@
       return;
     }
 
-    const doc = pdfDocs.get(targetDeckId);
-    if (!doc) return;
+    const deck = getDeckById(targetDeckId);
+    const entry = getDeckDocEntry(deck);
+    if (!entry) return;
 
+    if (entry.kind === 'pptx') {
+      const slide = entry.doc.getSlide(targetPage);
+      if (!slide) return;
+      window.SlideDeckPptx.renderSlideToCanvas(slide, remoteEncCanvas, 680, Math.round(680 * (slide.height / slide.width)), STAGE_SURROUND);
+      const dataUrl = encodeCanvasToSafeJpeg(remoteEncCanvas, 0, 0, remoteEncCanvas.width, remoteEncCanvas.height);
+      if (dataUrl) {
+        setRemotePreviewCache(key, dataUrl);
+        if (d.deckId === targetDeckId && d.page === targetPage) {
+          sendRemotePayload(d, dataUrl, Math.max(seq, ++remotePreviewSeq), targetConn);
+        }
+        scheduleIdleRemotePrefetch();
+      }
+      return;
+    }
+
+    const doc = entry.doc;
     if (d.id === state.activeDisplayId && !document.hidden) {
       const activeHostTask = !dom.fsModal.classList.contains('hidden') ? fsTask : stageTask;
       if (activeHostTask && activeHostTask.promise) {
@@ -1845,10 +2232,19 @@
   async function prefetchRemoteSlideNow(deckId, pageNum) {
     const key = `${deckId}:${pageNum}`;
     if (remotePreviewCache.has(key)) return;
-    const doc = pdfDocs.get(deckId);
-    if (!doc || pageNum < 1 || pageNum > doc.numPages) return;
+    const deck = getDeckById(deckId);
+    const entry = getDeckDocEntry(deck);
+    if (!entry || pageNum < 1 || pageNum > entry.doc.numPages) return;
+    if (entry.kind === 'pptx') {
+      const slide = entry.doc.getSlide(pageNum);
+      if (!slide) return;
+      window.SlideDeckPptx.renderSlideToCanvas(slide, remoteEncCanvas, 640, Math.round(640 * (slide.height / slide.width)), STAGE_SURROUND);
+      const dataUrl = encodeCanvasToSafeJpeg(remoteEncCanvas, 0, 0, remoteEncCanvas.width, remoteEncCanvas.height);
+      if (dataUrl) setRemotePreviewCache(key, dataUrl);
+      return;
+    }
     try {
-      const dataUrl = await renderPageToSafeJpeg(doc, pageNum, 640, { kind: 'prefetch', displayId: '', deckId, page: pageNum });
+      const dataUrl = await renderPageToSafeJpeg(entry.doc, pageNum, 640, { kind: 'prefetch', displayId: '', deckId, page: pageNum });
       if (dataUrl) setRemotePreviewCache(key, dataUrl);
     } catch (_) {}
   }
@@ -1887,6 +2283,27 @@
           d.panY = clamp(cmd.panY || 0, -Math.max(0, (d.zoom - 1) / 2), Math.max(0, (d.zoom - 1) / 2));
           onDisplayChanged(d, { reRender: true, pushRemote: false, slideListChanged: false });
           break;
+        case 'MEDIA':
+          executeMediaAction(d, cmd.action || 'TOGGLE', cmd);
+          break;
+        case 'NOTE_UPDATE': {
+          const noteDeckId = cmd.deckId || d.deckId;
+          const notePage = Number.isFinite(cmd.page) ? cmd.page : d.page;
+          if (!noteDeckId || notePage < 1) break;
+          const nKey = `${noteDeckId}:${notePage}`;
+          state.notes[nKey] = String(cmd.note || '');
+          saveNotes();
+          const active = getActiveDisplay();
+          if (active && strokeKey(active) === nKey && document.activeElement !== dom.noteInput) {
+            dom.noteInput.value = state.notes[nKey];
+          }
+          // Sync to any other connected remote devices without echoing back to sender
+          for (const other of Array.from(state.remoteConns)) {
+            if (other === conn || !other.open) continue;
+            safeSendConn(other, { type: 'PREVIEW_META', seq: ++remotePreviewSeq, ...buildMetaFields(d) });
+          }
+          break;
+        }
         case 'LASER':
           if (cmd.active && Number.isFinite(cmd.x) && Number.isFinite(cmd.y)) {
             state.laser[d.id] = { active: true, x: clamp(cmd.x, 0, 1), y: clamp(cmd.y, 0, 1) };
@@ -1903,17 +2320,79 @@
     });
   }
 
-  // ================= REMOTE CLIENT (SPLIT A/B + SYNC ALL) =================
+  // ================= REMOTE CLIENT (SPLIT A/B + SYNC ALL + INTEGRATED BOTTOM NOTES) =================
   function ensurePaneState(displayId) {
     const id = String(displayId || 'A');
     if (!state.remoteClient.panes[id]) {
       state.remoteClient.panes[id] = {
-        id, deckId: '', page: 0, total: 0, zoom: 1, panX: 0, panY: 0,
-        locked: false, black: false, note: '', noteOpen: false,
+        id, deckId: '', deckType: 'pdf', page: 0, total: 0, zoom: 1, panX: 0, panY: 0,
+        locked: false, black: false, note: '', hasVideo: false, hasAnim: false,
         dataUrl: null, shownKey: '', expectedKey: '', loading: false, metaSeq: 0, laserMode: false
       };
     }
     return state.remoteClient.panes[id];
+  }
+
+  function setRemoteNoteTarget(id) {
+    const displays = state.remoteClient.displays || ['A', 'B'];
+    if (!displays.includes(id)) return;
+    state.remoteClient.activeNoteDisplay = id;
+    for (const [pid, refs] of splitPaneEls.entries()) {
+      refs.pane.classList.toggle('is-note-target', pid === id);
+    }
+    renderRemoteNotesDock();
+  }
+
+  function renderRemoteNotesDock() {
+    if (!dom.rmNotesDock) return;
+    const displays = state.remoteClient.displays || ['A', 'B'];
+    let targetId = state.remoteClient.activeNoteDisplay;
+    if (!displays.includes(targetId)) {
+      targetId = displays[0] || 'A';
+      state.remoteClient.activeNoteDisplay = targetId;
+    }
+    const ps = ensurePaneState(targetId);
+
+    if (dom.rmNoteLabel) {
+      dom.rmNoteLabel.textContent = ps.total > 0 ? `โน้ต จอ ${targetId} · หน้า ${ps.page}/${ps.total}` : `โน้ต จอ ${targetId}`;
+    }
+
+    // Highlight active pane subtly
+    for (const [pid, refs] of splitPaneEls.entries()) {
+      refs.pane.classList.toggle('is-note-target', displays.length > 1 && pid === targetId);
+    }
+
+    // Compact A/B switch pills inside the SAME bottom dock header (no separate screen!)
+    if (dom.rmNoteTabs) {
+      if (displays.length > 1) {
+        dom.rmNoteTabs.classList.remove('hidden');
+        dom.rmNoteTabs.innerHTML = displays.map((did) => {
+          const dps = ensurePaneState(did);
+          const hasNote = Boolean(String(dps.note || '').trim());
+          return `<button type="button" class="rm-note-tab${did === targetId ? ' active' : ''}${hasNote ? ' has-note' : ''}" data-note-display="${escapeHtml(did)}">${escapeHtml(did)}</button>`;
+        }).join('');
+        dom.rmNoteTabs.querySelectorAll('.rm-note-tab').forEach((btn) => {
+          btn.addEventListener('click', () => setRemoteNoteTarget(btn.dataset.noteDisplay));
+        });
+      } else {
+        dom.rmNoteTabs.classList.add('hidden');
+        dom.rmNoteTabs.innerHTML = '';
+      }
+    }
+
+    // Contextual media buttons right in the bottom dock header when slide has video/animation
+    if (dom.rmMediaToggle) dom.rmMediaToggle.classList.toggle('hidden', !ps.hasVideo);
+    if (dom.rmMediaReplay) dom.rmMediaReplay.classList.toggle('hidden', !ps.hasAnim);
+
+    // Update textarea without interrupting active typing on the same slide
+    if (dom.rmNoteInput) {
+      const targetKey = `${targetId}:${ps.deckId}:${ps.page}`;
+      const isFocused = document.activeElement === dom.rmNoteInput;
+      if (!isFocused || dom.rmNoteInput.dataset.noteKey !== targetKey) {
+        dom.rmNoteInput.dataset.noteKey = targetKey;
+        dom.rmNoteInput.value = ps.note || '';
+      }
+    }
   }
 
   function getFittedImageRect(wrapEl, imgEl) {
@@ -1952,7 +2431,6 @@
     const refs = splitPaneEls.get(id);
     if (!refs) return;
     const ps = ensurePaneState(id);
-    const hasNote = Boolean(String(ps.note || '').trim());
 
     refs.page.textContent = ps.total > 0 ? `${ps.page} / ${ps.total}` : '0 / 0';
     refs.flagLock.classList.toggle('hidden', !ps.locked);
@@ -1960,12 +2438,7 @@
     refs.btnLock.classList.toggle('is-active', ps.locked);
     refs.btnBlack.classList.toggle('is-active', ps.black);
     refs.btnLaser.classList.toggle('is-active', ps.laserMode);
-    refs.btnNote.classList.toggle('is-active', ps.noteOpen);
-    refs.btnNote.classList.toggle('has-note', hasNote);
     refs.preview.classList.toggle('laser-on', ps.laserMode);
-
-    refs.noteBox.textContent = hasNote ? ps.note : 'ไม่มีโน้ตสำหรับหน้านี้';
-    refs.noteBox.classList.toggle('hidden', !ps.noteOpen);
 
     if (ps.loading && ps.total > 0) {
       refs.loading.textContent = `กำลังโหลดหน้า ${ps.page}...`;
@@ -1990,6 +2463,7 @@
     }
     applyPaneTransform(id);
     updateAllBarIndicators();
+    renderRemoteNotesDock();
   }
 
   function updateAllBarIndicators() {
@@ -2008,6 +2482,7 @@
     dom.rmModeAll.classList.toggle('active', isAll);
     dom.remoteApp.classList.toggle('remote-all-mode', isAll);
     dom.rmAllBar.classList.toggle('hidden', !isAll);
+    renderRemoteNotesDock();
     requestAnimationFrame(() => { for (const id of splitPaneEls.keys()) applyPaneTransform(id); });
   }
 
@@ -2043,7 +2518,6 @@
             <span class="rm-pane-flag rm-pane-flag-black hidden">จอดำ</span>
           </div>
           <div class="rm-pane-tools">
-            <button type="button" class="rm-pbtn rm-pbtn-note">โน้ต</button>
             <button type="button" class="rm-pbtn rm-pbtn-laser">เลเซอร์</button>
             <button type="button" class="rm-pbtn rm-pbtn-lock">ปักหมุด</button>
             <button type="button" class="rm-pbtn rm-pbtn-black">จอดำ</button>
@@ -2053,7 +2527,6 @@
           <img class="rm-pane-img hidden" alt="จอ ${escapeHtml(id)}" draggable="false" />
           <div class="rm-pane-empty">ยังไม่มีสไลด์ในจอ ${escapeHtml(id)}</div>
           <div class="rm-pane-loading hidden">กำลังโหลดภาพ...</div>
-          <div class="rm-pane-note hidden"></div>
           <div class="rm-pane-laser-dot hidden"></div>
           <div class="rm-pane-hint hidden">ลากเพื่อเลื่อนภาพ</div>
         </div>
@@ -2073,7 +2546,6 @@
         page: pane.querySelector('.rm-pane-page'),
         flagLock: pane.querySelector('.rm-pane-flag-lock'),
         flagBlack: pane.querySelector('.rm-pane-flag-black'),
-        btnNote: pane.querySelector('.rm-pbtn-note'),
         btnLaser: pane.querySelector('.rm-pbtn-laser'),
         btnLock: pane.querySelector('.rm-pbtn-lock'),
         btnBlack: pane.querySelector('.rm-pbtn-black'),
@@ -2081,7 +2553,6 @@
         img: pane.querySelector('.rm-pane-img'),
         empty: pane.querySelector('.rm-pane-empty'),
         loading: pane.querySelector('.rm-pane-loading'),
-        noteBox: pane.querySelector('.rm-pane-note'),
         laserDot: pane.querySelector('.rm-pane-laser-dot'),
         hint: pane.querySelector('.rm-pane-hint'),
         btnPrev: pane.querySelector('.rm-pbtn-prev'),
@@ -2091,6 +2562,11 @@
         btnZIn: pane.querySelector('.rm-pbtn-zin')
       };
       splitPaneEls.set(id, refs);
+
+      // Selecting/interacting with a pane focuses its notes in the bottom dock seamlessly
+      pane.addEventListener('pointerdown', () => {
+        if (state.remoteClient.activeNoteDisplay !== id) setRemoteNoteTarget(id);
+      }, { passive: true });
 
       const sendPaneZoom = (z) => {
         const ps = ensurePaneState(id);
@@ -2103,11 +2579,10 @@
         sendRemote({ type: 'ZOOM', target: id, zoom: ps.zoom, panX: ps.panX, panY: ps.panY });
       };
 
-      refs.btnPrev.addEventListener('click', () => { buzz(); sendRemote({ type: 'STEP', delta: -1, target: id }); });
-      refs.btnNext.addEventListener('click', () => { buzz(); sendRemote({ type: 'STEP', delta: 1, target: id }); });
+      refs.btnPrev.addEventListener('click', () => { buzz(); setRemoteNoteTarget(id); sendRemote({ type: 'STEP', delta: -1, target: id }); });
+      refs.btnNext.addEventListener('click', () => { buzz(); setRemoteNoteTarget(id); sendRemote({ type: 'STEP', delta: 1, target: id }); });
       refs.btnLock.addEventListener('click', () => { buzz(); sendRemote({ type: 'LOCK', target: id }); });
       refs.btnBlack.addEventListener('click', () => { buzz(); sendRemote({ type: 'BLACK', target: id }); });
-      refs.btnNote.addEventListener('click', () => { buzz(); const ps = ensurePaneState(id); ps.noteOpen = !ps.noteOpen; renderSplitPaneState(id); });
       refs.btnLaser.addEventListener('click', () => {
         buzz();
         const ps = ensurePaneState(id);
@@ -2159,7 +2634,7 @@
       let panStart = null, swipeStart = null, pinchStart = null, lastTap = 0, lastPanTs = 0;
       refs.preview.addEventListener('touchstart', (e) => {
         const ps = ensurePaneState(id);
-        if (ps.laserMode || e.target.closest('.rm-pane-note')) return;
+        if (ps.laserMode) return;
         if (e.touches.length === 2) {
           pinchStart = { dist: Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY), zoom: ps.zoom };
           panStart = null; swipeStart = null;
@@ -2221,6 +2696,7 @@
           const dy = e.changedTouches[0].clientY - swipeStart.y;
           if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy)) {
             buzz();
+            setRemoteNoteTarget(id);
             sendRemote({ type: 'STEP', delta: dx < 0 ? 1 : -1, target: state.remoteMode === 'ALL' ? 'ALL' : id });
           }
           swipeStart = null;
@@ -2244,6 +2720,7 @@
     dom.desktopApp.classList.add('hidden');
     dom.remoteApp.classList.remove('hidden');
     buildSplitPanes();
+    renderRemoteNotesDock();
     if (prefillCode) {
       dom.rmJoinInput.value = prefillCode.toUpperCase();
       connectRemoteClient(prefillCode.toUpperCase());
@@ -2259,6 +2736,7 @@
   function applyIncomingPaneMeta(msg) {
     const ps = ensurePaneState(msg.displayId || 'A');
     ps.deckId = msg.deckId || '';
+    ps.deckType = msg.deckType || 'pdf';
     ps.page = msg.page || 0;
     ps.total = msg.total || 0;
     ps.expectedKey = makePageKey(msg);
@@ -2268,6 +2746,8 @@
     ps.panY = ps.zoom === 1 ? 0 : clamp(msg.panY || 0, -maxPan, maxPan);
     ps.locked = !!msg.locked;
     ps.black = !!msg.black;
+    ps.hasVideo = !!msg.hasVideo;
+    ps.hasAnim = !!msg.hasAnim;
     ps.note = msg.note || '';
     if (ps.total === 0) { ps.dataUrl = null; ps.shownKey = ''; ps.loading = false; }
     return ps;
@@ -2384,6 +2864,41 @@
     on(dom.rmAllNext, 'click', () => { buzz(); sendRemote({ type: 'STEP', delta: 1, target: 'ALL' }); });
     on(dom.rmAllBlack, 'click', () => { buzz(); sendRemote({ type: 'BLACK', target: 'ALL' }); });
     on(dom.rmAllLock, 'click', () => { buzz(); sendRemote({ type: 'LOCK', target: 'ALL' }); });
+
+    // Bottom notes dock editing (syncs back to Host & other remotes!)
+    on(dom.rmNoteInput, 'input', () => {
+      const targetId = state.remoteClient.activeNoteDisplay || 'A';
+      const ps = ensurePaneState(targetId);
+      ps.note = dom.rmNoteInput.value;
+      if (dom.rmNoteTabs) {
+        const tab = dom.rmNoteTabs.querySelector(`[data-note-display="${targetId}"]`);
+        if (tab) tab.classList.toggle('has-note', Boolean(ps.note.trim()));
+      }
+      if (!ps.deckId || ps.page < 1) return;
+      clearTimeout(rmNoteSyncTimer);
+      rmNoteSyncTimer = setTimeout(() => {
+        sendRemote({
+          type: 'NOTE_UPDATE',
+          target: targetId,
+          deckId: ps.deckId,
+          page: ps.page,
+          note: ps.note
+        });
+      }, 150);
+    });
+    on(dom.rmNoteFontDec, 'click', () => changeNoteFont(true, -1));
+    on(dom.rmNoteFontInc, 'click', () => changeNoteFont(true, 1));
+    on(dom.rmMediaToggle, 'click', () => {
+      buzz();
+      const targetId = state.remoteMode === 'ALL' ? 'ALL' : (state.remoteClient.activeNoteDisplay || 'A');
+      sendRemote({ type: 'MEDIA', action: 'TOGGLE', target: targetId });
+    });
+    on(dom.rmMediaReplay, 'click', () => {
+      buzz();
+      const targetId = state.remoteMode === 'ALL' ? 'ALL' : (state.remoteClient.activeNoteDisplay || 'A');
+      sendRemote({ type: 'MEDIA', action: 'REPLAY', target: targetId });
+    });
+
     on(dom.rmBackToHost, 'click', () => {
       clearAllRemoteRetries();
       if (state.remoteClient.conn) { try { state.remoteClient.conn.close(); } catch (_) {} state.remoteClient.conn = null; }
@@ -2405,11 +2920,23 @@
   // ================= DESKTOP EVENT BINDINGS =================
   function bindDesktopEvents() {
     on(dom.btnAddFiles, 'click', () => dom.fileInput?.click());
-    on(dom.fileInput, 'change', (e) => { addPdfFiles(e.target.files); e.target.value = ''; });
+    on(dom.fileInput, 'change', (e) => { addPresentationFiles(e.target.files); e.target.value = ''; });
 
     on(dom.stageWrap, 'dragover', (e) => { e.preventDefault(); dom.dropHint.classList.remove('hidden'); });
     on(dom.stageWrap, 'dragleave', (e) => { if (!dom.stageWrap.contains(e.relatedTarget)) dom.dropHint.classList.add('hidden'); });
-    on(dom.stageWrap, 'drop', (e) => { e.preventDefault(); dom.dropHint.classList.add('hidden'); addPdfFiles(e.dataTransfer.files); });
+    on(dom.stageWrap, 'drop', (e) => { e.preventDefault(); dom.dropHint.classList.add('hidden'); addPresentationFiles(e.dataTransfer.files); });
+
+    // PPTX Media & Animation controls (stage + fullscreen)
+    on(dom.btnReplayAnim, 'click', () => executeMediaAction(getActiveDisplay(), 'REPLAY'));
+    on(dom.btnMediaToggle, 'click', () => executeMediaAction(getActiveDisplay(), 'TOGGLE'));
+    on(dom.btnMediaMute, 'click', () => executeMediaAction(getActiveDisplay(), 'MUTE'));
+    on(dom.fsReplayAnim, 'click', () => executeMediaAction(getActiveDisplay(), 'REPLAY'));
+    on(dom.fsMediaToggle, 'click', () => executeMediaAction(getActiveDisplay(), 'TOGGLE'));
+    on(dom.fsMediaMute, 'click', () => executeMediaAction(getActiveDisplay(), 'MUTE'));
+
+    // Desktop bottom notes font size controls
+    on(dom.btnNoteFontDec, 'click', () => changeNoteFont(false, -1));
+    on(dom.btnNoteFontInc, 'click', () => changeNoteFont(false, 1));
 
     on(dom.btnDetectScreens, 'click', detectScreens);
     on(dom.btnWakeLock, 'click', toggleWakeLock);
@@ -2495,9 +3022,13 @@
     on(dom.btnFullModal, 'click', () => {
       dom.fsModal.classList.remove('hidden');
       dom.fsModal.focus();
-      requestAnimationFrame(renderFullscreenStage);
+      requestAnimationFrame(() => renderFullscreenStage(false));
     });
-    on(dom.fsClose, 'click', () => { dom.fsModal.classList.add('hidden'); renderMainStage(); });
+    on(dom.fsClose, 'click', () => {
+      dom.fsModal.classList.add('hidden');
+      clearPptxLayer(dom.fsPptxLayer, true);
+      renderMainStage(false);
+    });
     on(dom.fsPrev, 'click', () => stepDisplay(getActiveDisplay(), -1));
     on(dom.fsNext, 'click', () => stepDisplay(getActiveDisplay(), 1));
     on(dom.fsZoomOut, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, d.zoom - 0.25, undefined, undefined, dom.fsWrap, dom.fsBaseCanvas, dom.fsOverlayCanvas, fsRect, fsOrig, true); });
@@ -2553,7 +3084,10 @@
         dom.fsModal.classList.add('hidden');
         closeSlideSorter();
         dom.mobileModal.classList.add('hidden');
-        if (wasFs) renderMainStage();
+        if (wasFs) {
+          clearPptxLayer(dom.fsPptxLayer, true);
+          renderMainStage(false);
+        }
         return;
       }
       const inFs = !dom.fsModal.classList.contains('hidden');
@@ -2570,6 +3104,7 @@
       else if (e.code === 'KeyP') { state.tool = state.tool === 'laser' ? 'none' : 'laser'; clearLaserIfOff(d); updateStageHeaderAndButtons(d); }
       else if (e.code === 'KeyC') { dom.btnClearDraw.click(); }
       else if (e.code === 'KeyG') { openSlideSorter(); }
+      else if (e.code === 'KeyR') { executeMediaAction(d, 'REPLAY'); }
       else if (e.code === 'Equal' || e.code === 'NumpadAdd') { setZoomAt(d, d.zoom + 0.25, undefined, undefined, zWrap, zBase, zOver, zRect, zOrig, true); }
       else if (e.code === 'Minus' || e.code === 'NumpadSubtract') { setZoomAt(d, d.zoom - 0.25, undefined, undefined, zWrap, zBase, zOver, zRect, zOrig, true); }
       else if (e.code === 'Digit0' || e.code === 'Numpad0') { setZoomAt(d, 1, undefined, undefined, zWrap, zBase, zOver, zRect, zOrig, true); }
@@ -2612,6 +3147,7 @@
 
   // ================= INIT =================
   function init() {
+    applyNoteFontSizes();
     setupBroadcast();
     bindDesktopEvents();
     bindRemoteEvents();

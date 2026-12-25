@@ -3,20 +3,22 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#09090b" />
+  <meta name="theme-color" content="#eaedf0" />
   <title>SlideDeck Pro — Presenter Studio</title>
-  <!-- Critical fallback guard: prevents layout collapse / canvas loop even if CSS is cached -->
+  <!-- Critical fallback guard: calm monochrome light gray base -->
   <style>
-    html,body{margin:0;padding:0;width:100%;height:100%;background:#09090b;color:#f4f4f5;overflow:hidden}
+    html,body{margin:0;padding:0;width:100%;height:100%;background:#eaedf0;color:#1c1f24;overflow:hidden}
     .hidden{display:none!important}
     .stage-wrap,.fs-stage{position:relative;overflow:hidden}
     .stage-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
   </style>
-  <link rel="stylesheet" href="./style.css?v=202604" />
+  <link rel="stylesheet" href="./style.css?v=202605" />
   <script defer src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
-  <script defer src="./app.js?v=202604"></script>
+  <script defer src="./pptx-engine.js?v=202605"></script>
+  <script defer src="./app.js?v=202605"></script>
 </head>
 <body>
   <!-- ================= DESKTOP STUDIO ================= -->
@@ -28,8 +30,8 @@
       </div>
 
       <div class="topbar-actions">
-        <input id="fileInput" type="file" accept="application/pdf,.pdf" multiple hidden />
-        <button id="btnAddFiles" class="btn btn-primary" type="button">+ เพิ่มไฟล์ PDF</button>
+        <input id="fileInput" type="file" accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,.pptx" multiple hidden />
+        <button id="btnAddFiles" class="btn btn-primary" type="button">+ เพิ่มไฟล์ PDF / PPTX</button>
         <button id="btnSlideSorter" class="btn" type="button">ภาพรวมสไลด์</button>
         <button id="btnDetectScreens" class="btn" type="button">ตรวจจับจอ</button>
         <button id="btnWakeLock" class="btn" type="button">กันจอดับ</button>
@@ -57,7 +59,7 @@
         </section>
       </aside>
 
-      <!-- Center Stage -->
+      <!-- Center Stage + Integrated Bottom Notes -->
       <section class="stage-column">
         <div class="stage-header">
           <div class="stage-meta">
@@ -65,6 +67,7 @@
             <span id="stageDeckLabel" class="stage-deck-name">ยังไม่ได้เลือกไฟล์</span>
           </div>
           <div class="stage-flags">
+            <span id="stageMediaBadge" class="badge badge-soft hidden">มีสื่อ</span>
             <span id="stageLockBadge" class="badge badge-warn hidden">ปักหมุดค้าง</span>
             <span id="stageBlackBadge" class="badge badge-dark hidden">จอดำ</span>
             <span id="stageWhiteBadge" class="badge badge-light hidden">จอขาว</span>
@@ -73,13 +76,14 @@
 
         <div id="stageWrap" class="stage-wrap">
           <canvas id="baseCanvas" class="stage-canvas"></canvas>
+          <div id="pptxLayer" class="pptx-layer hidden"></div>
           <canvas id="overlayCanvas" class="stage-canvas overlay-layer"></canvas>
           <div id="emptyStage" class="stage-overlay-msg">
-            <div class="empty-icon">PDF</div>
+            <div class="empty-icon">PDF / PPTX</div>
             <div class="empty-title">ยังไม่มีสไลด์ในจอนี้</div>
-            <div class="empty-sub">กด “+ เพิ่มไฟล์ PDF” หรือลากไฟล์มาวางที่นี่</div>
+            <div class="empty-sub">กด “+ เพิ่มไฟล์ PDF / PPTX” หรือลากไฟล์มาวางที่นี่ (รองรับ GIF, แอนิเมชัน และวิดีโอ)</div>
           </div>
-          <div id="dropHint" class="drop-hint hidden">ปล่อยไฟล์ PDF เพื่อเพิ่มเข้าระบบ</div>
+          <div id="dropHint" class="drop-hint hidden">ปล่อยไฟล์ PDF หรือ PPTX เพื่อเพิ่มเข้าระบบ</div>
         </div>
 
         <div class="stage-toolbar">
@@ -87,6 +91,12 @@
             <button id="btnPrev" class="btn" type="button" title="หน้าก่อนหน้า (←)">◀ ก่อนหน้า</button>
             <span id="pageCounter" class="counter-box">0 / 0</span>
             <button id="btnNext" class="btn btn-primary" type="button" title="หน้าถัดไป (→ / Space)">ถัดไป ▶</button>
+          </div>
+
+          <div id="pptxMediaBar" class="tool-group hidden">
+            <button id="btnReplayAnim" class="btn btn-sm" type="button" title="เล่นแอนิเมชันซ้ำ">เล่นซ้ำ</button>
+            <button id="btnMediaToggle" class="btn btn-sm" type="button" title="เล่น/หยุดวิดีโอหรือเสียง">▶ วิดีโอ</button>
+            <button id="btnMediaMute" class="btn btn-sm" type="button" title="ปิด/เปิดเสียง">เสียงเปิด</button>
           </div>
 
           <div class="tool-group">
@@ -109,11 +119,27 @@
             <button id="btnFullModal" class="btn" type="button" title="แสดงเต็มหน้าจอนี้">เต็มจอ</button>
           </div>
         </div>
+
+        <!-- Integrated Speaker Notes / Script directly below the slide (no separate screen) -->
+        <section class="stage-notes-dock" aria-label="โน้ตและสคริปต์ผู้บรรยาย">
+          <div class="notes-dock-head">
+            <div class="notes-dock-title">
+              <span>โน้ต / สคริปต์ผู้บรรยาย</span>
+              <span id="noteTargetLabel" class="notes-dock-target">จอ A</span>
+            </div>
+            <div class="notes-dock-tools">
+              <span id="noteSaveHint" class="muted-label">ซิงค์รีโมตอัตโนมัติ</span>
+              <button id="btnNoteFontDec" class="btn btn-xs" type="button" title="ลดขนาดตัวอักษรโน้ต">A−</button>
+              <button id="btnNoteFontInc" class="btn btn-xs" type="button" title="เพิ่มขนาดตัวอักษรโน้ต">A+</button>
+            </div>
+          </div>
+          <textarea id="noteInput" class="note-textarea" placeholder="พิมพ์สคริปต์หรือโน้ตสำหรับสไลด์หน้านี้ได้เลย — แสดงอยู่ใต้สไลด์ตลอดเวลาและซิงค์ไปรีโมตอัตโนมัติ..."></textarea>
+        </section>
       </section>
 
       <!-- Right Sidebar -->
       <aside class="panel sidebar-right">
-        <section class="panel-section">
+        <section class="panel-section panel-grow">
           <div class="panel-head">
             <h2>หน้าจอแสดงผล</h2>
             <button id="btnAddDisplay" class="btn btn-xs" type="button">+ เพิ่มจอ</button>
@@ -141,13 +167,6 @@
             <button id="btnTimerReset" class="btn btn-sm" type="button">รีเซ็ต</button>
           </div>
         </section>
-
-        <section class="panel-section panel-grow">
-          <div class="panel-head">
-            <h2>โน้ตผู้บรรยาย</h2>
-          </div>
-          <textarea id="noteInput" class="note-textarea" placeholder="พิมพ์โน้ตสำหรับสไลด์หน้านี้ (ซิงค์ไปรีโมตอัตโนมัติ)..."></textarea>
-        </section>
       </aside>
     </main>
   </div>
@@ -156,13 +175,20 @@
   <div id="fsModal" class="modal-backdrop fullscreen-modal hidden" tabindex="-1">
     <div id="fsWrap" class="fs-stage">
       <canvas id="fsBaseCanvas" class="stage-canvas"></canvas>
+      <div id="fsPptxLayer" class="pptx-layer hidden"></div>
       <canvas id="fsOverlayCanvas" class="stage-canvas overlay-layer"></canvas>
       <div id="fsVeil" class="screen-veil hidden"></div>
     </div>
     <div class="fs-bar">
       <button id="fsPrev" class="btn btn-sm" type="button">◀</button>
-      <span id="fsPageInfo" class="counter-box">0 / 0</span>
+      <span id="fsPageInfo" class="counter-box" style="height:30px;">0 / 0</span>
       <button id="fsNext" class="btn btn-sm btn-primary" type="button">▶</button>
+      <span id="fsMediaGroup" class="tool-group hidden">
+        <span class="divider"></span>
+        <button id="fsReplayAnim" class="btn btn-sm" type="button">เล่นซ้ำ</button>
+        <button id="fsMediaToggle" class="btn btn-sm" type="button">▶ วิดีโอ</button>
+        <button id="fsMediaMute" class="btn btn-sm" type="button">เสียงเปิด</button>
+      </span>
       <span class="divider"></span>
       <button id="fsZoomOut" class="btn btn-sm btn-icon" type="button">−</button>
       <button id="fsZoomReset" class="btn btn-sm btn-mono" type="button">100%</button>
@@ -190,7 +216,7 @@
   <div id="mobileModal" class="modal-backdrop hidden">
     <div class="modal-card modal-qr">
       <div class="modal-head">
-        <h3>เชื่อมต่อรีโมตมือถือ / iPad</h3>
+        <h3>เชื่อมต่อรีโมตมือถือ / แท็บเล็ต</h3>
         <button id="mobileClose" class="btn btn-sm" type="button">✕ ปิด</button>
       </div>
       <div class="qr-body">
@@ -218,7 +244,7 @@
     </div>
   </div>
 
-  <!-- ================= MOBILE / TABLET REMOTE ================= -->
+  <!-- ================= MOBILE / TABLET REMOTE (FULLSCREEN + INTEGRATED BOTTOM NOTES) ================= -->
   <div id="remoteApp" class="remote-shell hidden">
     <header class="rm-topbar">
       <div id="rmRoomStatus" class="status-pill">ยังไม่เชื่อมต่อ</div>
@@ -240,6 +266,23 @@
     </div>
 
     <div id="rmSplitView" class="rm-split-view"></div>
+
+    <!-- Always-visible bottom Speaker Notes / Script dock in Remote (NO popup / NO separate screen) -->
+    <section id="rmNotesDock" class="rm-notes-dock" aria-label="โน้ตและสคริปต์ผู้บรรยาย">
+      <div class="rm-note-head">
+        <div class="rm-note-title-group">
+          <span id="rmNoteLabel" class="rm-note-label">โน้ต จอ A</span>
+          <div id="rmNoteTabs" class="rm-note-tabs"></div>
+        </div>
+        <div class="rm-note-tools">
+          <button id="rmMediaToggle" class="rm-pbtn hidden" type="button" title="เล่น/หยุดวิดีโอ">▶ วิดีโอ</button>
+          <button id="rmMediaReplay" class="rm-pbtn hidden" type="button" title="เล่นแอนิเมชันซ้ำ">เล่นซ้ำ</button>
+          <button id="rmNoteFontDec" class="rm-pbtn" type="button" title="ลดขนาดตัวอักษร">A−</button>
+          <button id="rmNoteFontInc" class="rm-pbtn" type="button" title="เพิ่มขนาดตัวอักษร">A+</button>
+        </div>
+      </div>
+      <textarea id="rmNoteInput" class="rm-note-textarea" placeholder="พิมพ์หรืออ่านสคริปต์สำหรับสไลด์หน้านี้ได้เลย (ซิงค์กับคอมพิวเตอร์อัตโนมัติ)..."></textarea>
+    </section>
 
     <footer id="rmAllBar" class="rm-all-bar hidden">
       <button id="rmAllPrev" class="rm-pbtn rm-pbtn-nav" type="button">◀ ทุกจอ</button>
