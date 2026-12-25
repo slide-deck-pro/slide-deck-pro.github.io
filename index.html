@@ -1,138 +1,123 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="th">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>SlideDeck Pro — ระบบนำเสนอหลายจอ</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./style.css" />
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#09090b" />
+  <title>SlideDeck Pro — Presenter Studio</title>
+  <link rel="stylesheet" href="./styles.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
-  <!-- ================= DESKTOP CONTROLLER ================= -->
+  <!-- ================= DESKTOP STUDIO ================= -->
   <div id="desktopApp" class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <span class="brand-mark">S</span>
-        <span class="brand-name">SlideDeck Pro</span>
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-title">SlideDeck Pro</span>
       </div>
 
       <div class="topbar-actions">
-        <input id="fileInput" type="file" accept="application/pdf" multiple hidden />
+        <input id="fileInput" type="file" accept="application/pdf,.pdf" multiple hidden />
         <button id="btnAddFiles" class="btn btn-primary" type="button">+ เพิ่มไฟล์ PDF</button>
-        <button id="btnDetectScreens" class="btn" type="button" title="ตรวจจับจอจริงด้วย Window Management API">ตรวจจับจอจริง</button>
-        <button id="btnWakeLock" class="btn" type="button" title="ป้องกันหน้าจอดับ">กันจอดับ</button>
-        <button id="btnSlideSorter" class="btn" type="button" title="ภาพรวมสไลด์ (G)">ภาพรวม</button>
-        <button id="btnMobileModal" class="btn" type="button">รีโมทมือถือ</button>
-        <button id="btnEnterRemote" class="btn btn-ghost" type="button" title="สลับไปหน้ารีโมทบนอุปกรณ์นี้">โหมดรีโมท</button>
+        <button id="btnSlideSorter" class="btn" type="button">ภาพรวมสไลด์</button>
+        <button id="btnDetectScreens" class="btn" type="button">ตรวจจับจอ</button>
+        <button id="btnWakeLock" class="btn" type="button">กันจอดับ</button>
+        <button id="btnMobileModal" class="btn btn-accent-soft" type="button">QR รีโมต</button>
+        <button id="btnEnterRemote" class="btn" type="button">โหมดรีโมต</button>
       </div>
     </header>
 
     <main class="workspace">
-      <!-- LEFT: File Library & Slide Playlist -->
-      <aside class="panel panel-left">
+      <!-- Left Sidebar -->
+      <aside class="panel sidebar-left">
         <section class="panel-section">
-          <div class="section-head">
-            <span>คลังไฟล์ PDF</span>
-            <span id="deckCount" class="badge">0</span>
+          <div class="panel-head">
+            <h2>ไฟล์นำเสนอ</h2>
+            <span id="deckCount" class="pill">0</span>
           </div>
-          <div id="deckList" class="deck-list">
-            <div class="muted-empty">ยังไม่มีไฟล์ — กด “+ เพิ่มไฟล์ PDF” หรือลากไฟล์มาวางบนพื้นที่สไลด์</div>
-          </div>
+          <div id="deckList" class="scroll-list deck-list"></div>
         </section>
 
-        <section class="panel-section section-grow">
-          <div class="section-head">
-            <span id="slideListTitle">รายการสไลด์</span>
+        <section class="panel-section panel-grow">
+          <div class="panel-head">
+            <h2 id="slideListTitle">รายการสไลด์</h2>
           </div>
-          <div id="slideList" class="slide-list">
-            <div class="muted-empty">เลือกไฟล์ PDF เพื่อดูรายการหน้า</div>
-          </div>
+          <div id="slideList" class="scroll-list slide-list"></div>
         </section>
       </aside>
 
-      <!-- CENTER: Main Stage & Controls -->
+      <!-- Center Stage -->
       <section class="stage-column">
-        <div class="stage-meta">
-          <div class="stage-meta-left">
-            <span id="stageDisplayLabel" class="display-pill">จอ A</span>
+        <div class="stage-header">
+          <div class="stage-meta">
+            <span id="stageDisplayLabel" class="badge badge-primary">จอ A</span>
             <span id="stageDeckLabel" class="stage-deck-name">ยังไม่ได้เลือกไฟล์</span>
-            <span id="stageLockBadge" class="lock-pill hidden">ปักหมุดค้าง</span>
           </div>
-          <div class="stage-meta-right">
-            <span class="hint-text">ล้อเมาส์: ซูม · ลากขณะซูม: เลื่อน · G: ภาพรวม</span>
+          <div class="stage-flags">
+            <span id="stageLockBadge" class="badge badge-warn hidden">ปักหมุดค้าง</span>
+            <span id="stageBlackBadge" class="badge badge-dark hidden">จอดำ</span>
+            <span id="stageWhiteBadge" class="badge badge-light hidden">จอขาว</span>
           </div>
         </div>
 
-        <div id="stageWrap" class="stage-wrap" tabindex="0">
+        <div id="stageWrap" class="stage-wrap">
           <canvas id="baseCanvas" class="stage-canvas"></canvas>
-          <canvas id="overlayCanvas" class="stage-canvas overlay"></canvas>
-
-          <div id="emptyStage" class="empty-stage">
-            <div class="empty-box">
-              <div class="empty-icon">PDF</div>
-              <div class="empty-title">ลากไฟล์ PDF มาวางที่นี่</div>
-              <div class="empty-sub">รองรับเปิดหลายไฟล์พร้อมกัน แยกไฟล์อิสระต่อจอ A / B / C — ไฟล์อยู่ในเครื่องคุณ 100%</div>
-              <button class="btn btn-primary" type="button" onclick="document.getElementById('fileInput').click()">เลือกไฟล์ PDF</button>
-            </div>
+          <canvas id="overlayCanvas" class="stage-canvas overlay-layer"></canvas>
+          <div id="emptyStage" class="stage-overlay-msg">
+            <div class="empty-icon">PDF</div>
+            <div class="empty-title">ยังไม่มีสไลด์ในจอนี้</div>
+            <div class="empty-sub">กด “+ เพิ่มไฟล์ PDF” หรือลากไฟล์มาวางที่นี่</div>
           </div>
-          <div id="dropHint" class="drop-hint hidden">ปล่อยไฟล์เพื่อเพิ่มเข้าคลัง</div>
+          <div id="dropHint" class="drop-hint hidden">ปล่อยไฟล์ PDF เพื่อเพิ่มเข้าระบบ</div>
         </div>
 
-        <div class="toolbar">
+        <div class="stage-toolbar">
           <div class="tool-group">
-            <button id="btnPrev" class="btn" type="button" title="ก่อนหน้า (←)">◀</button>
-            <span id="pageCounter" class="page-counter">0 / 0</span>
-            <button id="btnNext" class="btn btn-primary" type="button" title="ถัดไป (→ / Space)">▶</button>
+            <button id="btnPrev" class="btn" type="button" title="หน้าก่อนหน้า (←)">◀ ก่อนหน้า</button>
+            <span id="pageCounter" class="counter-box">0 / 0</span>
+            <button id="btnNext" class="btn btn-primary" type="button" title="หน้าถัดไป (→ / Space)">ถัดไป ▶</button>
           </div>
 
-          <div class="tool-divider"></div>
-
           <div class="tool-group">
-            <button id="btnZoomOut" class="btn" type="button" title="ซูมออก (-)">−</button>
+            <button id="btnZoomOut" class="btn btn-icon" type="button" title="ซูมออก (−)">−</button>
             <button id="btnZoomReset" class="btn btn-mono" type="button" title="รีเซ็ตซูม (0)">100%</button>
-            <button id="btnZoomIn" class="btn" type="button" title="ซูมเข้า (+)">+</button>
+            <button id="btnZoomIn" class="btn btn-icon" type="button" title="ซูมเข้า (+)">+</button>
           </div>
 
-          <div class="tool-divider"></div>
-
           <div class="tool-group">
-            <button id="btnLaser" class="btn" type="button" title="เลเซอร์ (P)">เลเซอร์</button>
-            <button id="btnPen" class="btn" type="button" title="ปากกา">ปากกา</button>
+            <button id="btnLaser" class="btn" type="button" title="เลเซอร์พอยน์เตอร์ (P)">เลเซอร์</button>
+            <button id="btnPen" class="btn" type="button" title="ปากกาวาดสไลด์">ปากกา</button>
             <button id="btnUndo" class="btn" type="button" title="ย้อนกลับ (Ctrl+Z)">ย้อนกลับ</button>
-            <button id="btnClearDraw" class="btn" type="button" title="ล้างเส้น (C)">ล้างเส้น</button>
+            <button id="btnClearDraw" class="btn" type="button" title="ล้างเส้นวาด (C)">ล้าง</button>
           </div>
 
-          <div class="tool-divider"></div>
-
           <div class="tool-group">
-            <button id="btnLock" class="btn" type="button" title="ปักหมุดค้างหน้าจอนี้ (L)">ปักหมุด</button>
-            <button id="btnBlack" class="btn" type="button" title="จอดำ (B)">จอดำ</button>
-            <button id="btnWhite" class="btn" type="button" title="จอขาว (W)">จอขาว</button>
-            <button id="btnFullModal" class="btn" type="button" title="ดูเต็มจอในหน้านี้">เต็มจอ</button>
+            <button id="btnLock" class="btn btn-warn-toggle" type="button" title="ปักหมุดค้างหน้าจอ (L)">ปักหมุด</button>
+            <button id="btnBlack" class="btn" type="button" title="สลับจอดำ (B)">จอดำ</button>
+            <button id="btnWhite" class="btn" type="button" title="สลับจอขาว (W)">จอขาว</button>
+            <button id="btnFullModal" class="btn" type="button" title="แสดงเต็มหน้าจอนี้">เต็มจอ</button>
           </div>
         </div>
       </section>
 
-      <!-- RIGHT: Multi-Display Cards, Next Preview, Timer, Notes -->
-      <aside class="panel panel-right">
+      <!-- Right Sidebar -->
+      <aside class="panel sidebar-right">
         <section class="panel-section">
-          <div class="section-head">
-            <span>จอนำเสนอแยกอิสระ</span>
+          <div class="panel-head">
+            <h2>หน้าจอแสดงผล</h2>
             <button id="btnAddDisplay" class="btn btn-xs" type="button">+ เพิ่มจอ</button>
           </div>
           <div id="displayCards" class="display-cards"></div>
         </section>
 
         <section class="panel-section">
-          <div class="section-head">
-            <span>สไลด์ถัดไป</span>
-            <span id="nextPreviewLabel" class="muted-small">—</span>
+          <div class="panel-head">
+            <h2>สไลด์ถัดไป</h2>
+            <span id="nextPreviewLabel" class="muted-label">—</span>
           </div>
           <div class="next-preview-box">
             <canvas id="nextPreviewCanvas"></canvas>
@@ -140,150 +125,123 @@
         </section>
 
         <section class="panel-section">
-          <div class="section-head">
-            <span>จับเวลานำเสนอ</span>
+          <div class="panel-head">
+            <h2>จับเวลาบรรยาย</h2>
+            <span id="timerText" class="timer-readout">00:00</span>
           </div>
-          <div class="timer-row">
-            <span id="timerText" class="timer-text">00:00</span>
-            <div class="tool-group">
-              <button id="btnTimerToggle" class="btn btn-xs btn-primary" type="button">เริ่ม</button>
-              <button id="btnTimerReset" class="btn btn-xs" type="button">รีเซ็ต</button>
-            </div>
+          <div class="tool-group full-width">
+            <button id="btnTimerToggle" class="btn btn-sm flex-1" type="button">เริ่ม</button>
+            <button id="btnTimerReset" class="btn btn-sm" type="button">รีเซ็ต</button>
           </div>
         </section>
 
-        <section class="panel-section section-grow">
-          <div class="section-head">
-            <span>โน้ตผู้บรรยาย (บันทึกในเครื่อง)</span>
+        <section class="panel-section panel-grow">
+          <div class="panel-head">
+            <h2>โน้ตผู้บรรยาย</h2>
           </div>
-          <textarea id="noteInput" class="note-input" placeholder="พิมพ์โน้ตสำหรับหน้าสไลด์นี้... จะซิงก์ขึ้นหน้ารีโมทมือถืออัตโนมัติ"></textarea>
+          <textarea id="noteInput" class="note-textarea" placeholder="พิมพ์โน้ตสำหรับสไลด์หน้านี้ (ซิงค์ไปรีโมตอัตโนมัติ)..."></textarea>
         </section>
       </aside>
     </main>
   </div>
 
-  <!-- ================= IN-PAGE FULLSCREEN MODAL ================= -->
-  <div id="fsModal" class="fs-modal hidden" tabindex="0">
-    <div id="fsWrap" class="fs-wrap">
+  <!-- ================= FULLSCREEN STAGE MODAL ================= -->
+  <div id="fsModal" class="modal-backdrop fullscreen-modal hidden" tabindex="-1">
+    <div id="fsWrap" class="fs-stage">
       <canvas id="fsBaseCanvas" class="stage-canvas"></canvas>
-      <canvas id="fsOverlayCanvas" class="stage-canvas overlay"></canvas>
+      <canvas id="fsOverlayCanvas" class="stage-canvas overlay-layer"></canvas>
+      <div id="fsVeil" class="screen-veil hidden"></div>
     </div>
-    <div class="fs-hud">
-      <button id="fsPrev" class="btn btn-dark" type="button">◀</button>
-      <span id="fsPageInfo" class="hud-info">0 / 0</span>
-      <button id="fsNext" class="btn btn-dark" type="button">▶</button>
-      <span class="hud-sep"></span>
-      <button id="fsZoomOut" class="btn btn-dark" type="button">−</button>
-      <button id="fsZoomReset" class="btn btn-dark" type="button">100%</button>
-      <button id="fsZoomIn" class="btn btn-dark" type="button">+</button>
-      <span class="hud-sep"></span>
-      <button id="fsLock" class="btn btn-dark" type="button">ปักหมุด</button>
-      <button id="fsBlack" class="btn btn-dark" type="button">จอดำ</button>
-      <button id="fsClose" class="btn btn-dark" type="button">ออก (Esc)</button>
+    <div class="fs-bar">
+      <button id="fsPrev" class="btn btn-sm" type="button">◀</button>
+      <span id="fsPageInfo" class="counter-box">0 / 0</span>
+      <button id="fsNext" class="btn btn-sm btn-primary" type="button">▶</button>
+      <span class="divider"></span>
+      <button id="fsZoomOut" class="btn btn-sm btn-icon" type="button">−</button>
+      <button id="fsZoomReset" class="btn btn-sm btn-mono" type="button">100%</button>
+      <button id="fsZoomIn" class="btn btn-sm btn-icon" type="button">+</button>
+      <span class="divider"></span>
+      <button id="fsLock" class="btn btn-sm btn-warn-toggle" type="button">ปักหมุด</button>
+      <button id="fsBlack" class="btn btn-sm" type="button">จอดำ</button>
+      <button id="fsWhite" class="btn btn-sm" type="button">จอขาว</button>
+      <button id="fsClose" class="btn btn-sm btn-danger" type="button">ปิด (Esc)</button>
     </div>
   </div>
 
   <!-- ================= SLIDE SORTER MODAL ================= -->
-  <div id="sorterModal" class="modal hidden">
+  <div id="sorterModal" class="modal-backdrop hidden">
     <div class="modal-card modal-wide">
       <div class="modal-head">
-        <span id="sorterTitle">ภาพรวมสไลด์</span>
-        <button id="sorterClose" class="btn btn-xs" type="button">ปิด (Esc)</button>
+        <h3 id="sorterTitle">ภาพรวมสไลด์</h3>
+        <button id="sorterClose" class="btn btn-sm" type="button">✕ ปิด</button>
       </div>
       <div id="sorterGrid" class="sorter-grid"></div>
     </div>
   </div>
 
-  <!-- ================= MOBILE REMOTE QR MODAL ================= -->
-  <div id="mobileModal" class="modal hidden">
-    <div class="modal-card">
+  <!-- ================= MOBILE QR MODAL ================= -->
+  <div id="mobileModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-qr">
       <div class="modal-head">
-        <span>เชื่อมรีโมทมือถือ (WebRTC ข้ามเครือข่ายได้)</span>
-        <button id="mobileClose" class="btn btn-xs" type="button">ปิด</button>
+        <h3>เชื่อมต่อรีโมตมือถือ / iPad</h3>
+        <button id="mobileClose" class="btn btn-sm" type="button">✕ ปิด</button>
       </div>
-      <div class="qr-layout">
-        <div id="qrBox" class="qr-box"></div>
-        <div class="qr-info">
-          <div class="label-small">รหัสห้องเชื่อมต่อ</div>
-          <div id="roomCodeText" class="room-code">------</div>
-          <div id="peerStatusText" class="status-pill">กำลังเตรียมห้อง...</div>
-          <div class="url-block">
-            <label for="customBaseUrl" class="label-small">ลิงก์เว็บสำหรับ QR Code (ใช้ลิงก์ GitHub Pages อัตโนมัติ)</label>
-            <div class="url-row">
-              <input id="customBaseUrl" class="input" type="text" placeholder="https://username.github.io/repo/" />
-              <button id="btnApplyUrl" class="btn btn-xs" type="button">อัปเดต QR</button>
-            </div>
-            <div id="remoteUrlPreview" class="url-preview"></div>
+      <div class="qr-body">
+        <div id="qrBox" class="qr-frame"></div>
+        <div class="room-code-row">
+          <span class="muted-label">รหัสห้อง</span>
+          <strong id="roomCodeText" class="room-code">------</strong>
+        </div>
+        <div id="peerStatusText" class="status-pill">กำลังเตรียมห้อง...</div>
+
+        <div class="url-override">
+          <label for="customBaseUrl">ลิงก์ปลายทาง (ถ้าใช้โดเมนอื่น)</label>
+          <div class="input-row">
+            <input id="customBaseUrl" type="url" class="text-input" placeholder="https://..." />
+            <button id="btnApplyUrl" class="btn btn-sm" type="button">อัปเดต</button>
           </div>
-          <div class="qr-buttons">
-            <button id="btnCopyUrl" class="btn" type="button">คัดลอกลิงก์</button>
-            <button id="btnOpenRemoteSelf" class="btn btn-primary" type="button">เปิดหน้ารีโมทที่นี่</button>
-          </div>
+        </div>
+
+        <div id="remoteUrlPreview" class="url-preview"></div>
+
+        <div class="tool-group full-width">
+          <button id="btnCopyUrl" class="btn btn-primary flex-1" type="button">คัดลอกลิงก์รีโมต</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- ================= MOBILE REMOTE APP (100dvh SINGLE SCREEN) ================= -->
-  <div id="remoteApp" class="remote-app hidden">
-    <header class="rm-top">
-      <div class="rm-top-left">
-        <span id="rmRoomStatus" class="rm-status">ยังไม่เชื่อมต่อ</span>
+  <!-- ================= MOBILE / TABLET REMOTE ================= -->
+  <div id="remoteApp" class="remote-shell hidden">
+    <header class="rm-topbar">
+      <div id="rmRoomStatus" class="status-pill">ยังไม่เชื่อมต่อ</div>
+      <div class="rm-mode-switch" role="tablist" aria-label="โหมดควบคุมรีโมต">
+        <button id="rmModeSplit" class="rm-mode-btn active" type="button">แบ่งจอ A/B</button>
+        <button id="rmModeAll" class="rm-mode-btn" type="button">ทุกจอพร้อมกัน</button>
       </div>
-      <div id="rmTargets" class="rm-targets"></div>
-      <button id="rmBackToHost" class="btn btn-xs" type="button">หน้าคอม</button>
+      <button id="rmBackToHost" class="btn btn-xs" type="button">หน้าหลัก</button>
     </header>
 
-    <div id="rmJoinBox" class="rm-join">
+    <div id="rmJoinBox" class="rm-join-overlay hidden">
       <div class="rm-join-card">
-        <div class="rm-join-title">กรอกรหัสห้อง 6 หลักจากจอคอม</div>
-        <input id="rmJoinInput" class="rm-join-input" type="text" maxlength="6" autocapitalize="characters" placeholder="ABC123" />
-        <button id="rmJoinBtn" class="btn btn-primary rm-join-btn" type="button">เชื่อมต่อ</button>
-        <div id="rmJoinError" class="rm-error"></div>
+        <h3>เชื่อมต่อห้องนำเสนอ</h3>
+        <p class="muted-label">กรอกรหัสห้อง 6 หลักที่แสดงบนคอมพิวเตอร์</p>
+        <input id="rmJoinInput" class="text-input room-input" type="text" maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="เช่น AB12CD" />
+        <button id="rmJoinBtn" class="btn btn-primary full-width" type="button">เชื่อมต่อ</button>
+        <div id="rmJoinError" class="error-text"></div>
       </div>
     </div>
 
-    <div class="rm-preview-area">
-      <div id="rmPreviewWrap" class="rm-preview-wrap">
-        <img id="rmPreviewImg" class="rm-preview-img hidden" alt="พรีวิวสไลด์" draggable="false" />
-        <div id="rmPreviewEmpty" class="rm-preview-empty">รอภาพสไลด์จากคอมพิวเตอร์...</div>
-        <div id="rmBadge" class="rm-badge hidden">ปักหมุดค้าง</div>
-        <div id="rmPanHint" class="rm-pan-hint hidden">ลากเพื่อเลื่อนภาพ · ถ่าง 2 นิ้วซูม</div>
-        <div id="rmPreviewLaserDot" class="rm-laser-dot hidden"></div>
-      </div>
-      <div class="rm-zoom-bar">
-        <button id="rmZoomOut" class="btn btn-xs" type="button">−</button>
-        <button id="rmZoomReset" class="btn btn-xs btn-mono" type="button">100%</button>
-        <button id="rmZoomIn" class="btn btn-xs" type="button">+</button>
-        <span id="rmPageInfo" class="rm-page-info">0 / 0</span>
-      </div>
-    </div>
+    <div id="rmSplitView" class="rm-split-view"></div>
 
-    <div class="rm-mid">
-      <div class="rm-tabs">
-        <button id="rmTabPad" class="rm-tab active" type="button">เลเซอร์ Touchpad</button>
-        <button id="rmTabNote" class="rm-tab" type="button">โน้ตผู้บรรยาย <span id="rmNoteDot" class="note-dot hidden"></span></button>
-      </div>
-      <div id="rmPadPanel" class="rm-panel">
-        <div id="rmTouchpad" class="rm-touchpad">
-          <img id="rmPadImg" class="rm-pad-img hidden" alt="พรีวิวพื้นที่ชี้เลเซอร์" draggable="false" />
-          <div id="rmPadLabel" class="rm-pad-label">แตะหรือลากเพื่อชี้เลเซอร์บนจอ</div>
-          <div id="rmLaserDot" class="rm-laser-dot hidden"></div>
-        </div>
-      </div>
-      <div id="rmNotePanel" class="rm-panel hidden">
-        <div id="rmNoteText" class="rm-note-text">ไม่มีโน้ตสำหรับหน้านี้</div>
-      </div>
-    </div>
-
-    <footer class="rm-bottom">
-      <button id="rmPrev" class="rm-nav-btn" type="button">◀ ก่อนหน้า</button>
-      <button id="rmBlack" class="rm-sec-btn" type="button">จอดำ</button>
-      <button id="rmLock" class="rm-sec-btn" type="button">ปักหมุด</button>
-      <button id="rmNext" class="rm-nav-btn primary" type="button">ถัดไป ▶</button>
+    <footer id="rmAllBar" class="rm-all-bar hidden">
+      <button id="rmAllPrev" class="rm-pbtn rm-pbtn-nav" type="button">◀ ทุกจอ</button>
+      <button id="rmAllBlack" class="rm-pbtn rm-pbtn-black" type="button">จอดำ</button>
+      <button id="rmAllLock" class="rm-pbtn rm-pbtn-lock" type="button">ปักหมุด</button>
+      <button id="rmAllNext" class="rm-pbtn rm-pbtn-nav rm-pbtn-next" type="button">ทุกจอ ▶</button>
     </footer>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 </body>
 </html>
