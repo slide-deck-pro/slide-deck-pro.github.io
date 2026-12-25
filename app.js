@@ -7,6 +7,7 @@
   const CHANNEL_NAME = 'slidedeck_pro_v1';
   const NOTES_KEY = 'slidedeck_notes_v1';
   const BASE_URL_KEY = 'slidedeck_qr_base_v1';
+  const MAX_PDF_VP_DIM = 4096; // 4K crisp cap, prevents GPU/RAM freeze on heavy PDFs
   const MAX_REMOTE_DATA_URL = 90000;
   const MAX_REMOTE_CACHE = 30;
   const REMOTE_RETRY_DELAYS = [1500, 3000, 5000, 8000, 12000];
@@ -112,7 +113,7 @@
     decks: [],
     displays: [makeDisplay('A'), makeDisplay('B')],
     activeDisplayId: 'A',
-    tool: 'none', // 'none' | 'laser' | 'pen'
+    tool: 'none',
     screens: [],
     notes: loadNotes(),
     strokes: {},
@@ -122,7 +123,7 @@
     roomCode: genRoomCode(),
     peerHost: null,
     remoteConns: new Set(),
-    remoteMode: 'SPLIT', // 'SPLIT' | 'ALL'
+    remoteMode: 'SPLIT',
     remoteActive: false,
     remoteClient: {
       peer: null,
@@ -136,7 +137,7 @@
   const memBuffers = new Map();
   const popWins = new Map();
   const onlineProjectors = new Set();
-  const displayCardEls = new Map(); // In-place card refs (prevents lost clicks)
+  const displayCardEls = new Map();
   const deckItemEls = new Map();
   const splitPaneEls = new Map();
   const remotePreviewCache = new Map();
@@ -145,6 +146,9 @@
   const remoteRenderQueue = new Map();
   const remotePrefetchQueue = new Map();
 
+  // Reused scratch canvases (prevents GPU texture allocation spikes)
+  const stageScratchCanvas = document.createElement('canvas');
+  const fsScratchCanvas = document.createElement('canvas');
   const remoteEncCanvas = document.createElement('canvas');
   const remoteOutCanvas = document.createElement('canvas');
 
@@ -152,11 +156,13 @@
   let stageOrig = { w: 1920, h: 1080 };
   let stageTask = null;
   let stageGen = 0;
+  let lastStageSize = { w: 0, h: 0 };
 
   let fsRect = null;
   let fsOrig = { w: 1920, h: 1080 };
   let fsTask = null;
   let fsGen = 0;
+  let lastFsSize = { w: 0, h: 0 };
 
   let nextTask = null;
   let nextGen = 0;
@@ -164,6 +170,8 @@
   let noteSyncTimer = null;
   let prefetchScheduleTimer = null;
   let wheelTimer = null;
+  let stageResizeTimer = null;
+  let fsResizeTimer = null;
   let toastTimer = null;
 
   let thumbQueue = [];
@@ -204,9 +212,7 @@
     return s;
   }
 
-  function clamp(v, min, max) {
-    return Math.max(min, Math.min(max, v));
-  }
+  function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
 
   function escapeHtml(s) {
     return String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -220,36 +226,20 @@
     toastTimer = setTimeout(() => dom.toast.classList.add('hidden'), 2200);
   }
 
-  function getActiveDisplay() {
-    return state.displays.find((d) => d.id === state.activeDisplayId) || state.displays[0];
-  }
+  function getActiveDisplay() { return state.displays.find((d) => d.id === state.activeDisplayId) || state.displays[0]; }
+  function getDisplayById(id) { return state.displays.find((d) => d.id === id) || null; }
+  function getDeckById(id) { return state.decks.find((d) => d.id === id) || null; }
+  function strokeKey(d) { return d && d.deckId ? `${d.deckId}:${d.page}` : ''; }
+  function isHostRenderActive() { return Boolean(stageTask || fsTask); }
+  function isHighPriorityBusy() { return Boolean(stageTask || fsTask || remoteRenderQueue.size > 0 || (remoteRenderJob && remoteRenderJob.kind === 'live')); }
+  function loadNotes() { try { return JSON.parse(localStorage.getItem(NOTES_KEY) || '{}'); } catch (_) { return {}; } }
+  function saveNotes() { try { localStorage.setItem(NOTES_KEY, JSON.stringify(state.notes)); } catch (_) {} }
 
-  function getDisplayById(id) {
-    return state.displays.find((d) => d.id === id) || null;
-  }
-
-  function getDeckById(id) {
-    return state.decks.find((d) => d.id === id) || null;
-  }
-
-  function strokeKey(d) {
-    return d && d.deckId ? `${d.deckId}:${d.page}` : '';
-  }
-
-  function isHostRenderActive() {
-    return Boolean(stageTask || fsTask);
-  }
-
-  function isHighPriorityBusy() {
-    return Boolean(stageTask || fsTask || remoteRenderQueue.size > 0 || (remoteRenderJob && remoteRenderJob.kind === 'live'));
-  }
-
-  function loadNotes() {
-    try { return JSON.parse(localStorage.getItem(NOTES_KEY) || '{}'); } catch (_) { return {}; }
-  }
-
-  function saveNotes() {
-    try { localStorage.setItem(NOTES_KEY, JSON.stringify(state.notes)); } catch (_) {}
+  function safeBoxSize(wrap) {
+    if (!wrap) return { w: 0, h: 0 };
+    const w = Math.min(wrap.clientWidth || 0, window.innerWidth || 1920);
+    const h = Math.min(wrap.clientHeight || 0, window.innerHeight || 1080);
+    return { w: Math.max(0, Math.round(w)), h: Math.max(0, Math.round(h)) };
   }
 
   function computeRect(stageW, stageH, origW, origH, zoom, panX, panY) {
@@ -266,10 +256,12 @@
     return { fitScale, fitW, fitH, drawW, drawH, left, top, panX: cx, panY: cy };
   }
 
-  function computeEffDpr(stageW, stageH) {
+  function computeEffDpr(stageW, stageH, isFullscreen) {
     const dpr = window.devicePixelRatio || 1;
-    const target = dpr < 1.5 ? 2 : Math.min(dpr, 2.5);
-    const cap = Math.min(3840 / Math.max(1, stageW), 2160 / Math.max(1, stageH));
+    const maxW = isFullscreen ? 3840 : 2560;
+    const maxH = isFullscreen ? 2160 : 1440;
+    const target = isFullscreen ? Math.min(Math.max(dpr, 1.5), 2) : Math.min(Math.max(dpr, 1.25), 2);
+    const cap = Math.min(maxW / Math.max(1, stageW), maxH / Math.max(1, stageH));
     return Math.max(1, Math.min(target, cap));
   }
 
@@ -278,13 +270,8 @@
     return new Promise((resolve, reject) => {
       const t0 = Date.now();
       const iv = setInterval(() => {
-        if (window[name]) {
-          clearInterval(iv);
-          resolve(window[name]);
-        } else if (Date.now() - t0 > timeout) {
-          clearInterval(iv);
-          reject(new Error(`โหลด ${name} ไม่สำเร็จ`));
-        }
+        if (window[name]) { clearInterval(iv); resolve(window[name]); }
+        else if (Date.now() - t0 > timeout) { clearInterval(iv); reject(new Error(`โหลด ${name} ไม่สำเร็จ`)); }
       }, 80);
     });
   }
@@ -297,12 +284,7 @@
 
   function safeSendConn(conn, msg) {
     if (!conn || !conn.open) return false;
-    try {
-      conn.send(msg);
-      return true;
-    } catch (_) {
-      return false;
-    }
+    try { conn.send(msg); return true; } catch (_) { return false; }
   }
 
   async function sendImageConnSafe(conn, msg) {
@@ -384,9 +366,8 @@
     return new Promise((resolve, reject) => {
       const req = indexedDB.open(DB_NAME, 1);
       req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(DB_STORE)) {
-          db.createObjectStore(DB_STORE, { keyPath: 'id' });
+        if (!req.result.objectStoreNames.contains(DB_STORE)) {
+          req.result.createObjectStore(DB_STORE, { keyPath: 'id' });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -460,10 +441,10 @@
         onlineProjectors.add(msg.displayId);
         const d = getDisplayById(msg.displayId);
         if (d) syncProjector(d);
-        renderDisplayCards();
+        renderDisplayCards(false);
       } else if (msg.type === 'PROJECTOR_CLOSED') {
         onlineProjectors.delete(msg.displayId);
-        renderDisplayCards();
+        renderDisplayCards(false);
       } else if (msg.type === 'REQUEST_DECK_BUFFER') {
         const buf = memBuffers.get(msg.deckId);
         if (buf) bc.postMessage({ type: 'DECK_BUFFER', deckId: msg.deckId, buffer: buf });
@@ -472,37 +453,35 @@
         if (!d) return;
         const p = msg.payload || {};
         switch (msg.action) {
-          case 'STEP':
-            stepDisplay(d, p.delta || 1);
-            break;
+          case 'STEP': stepDisplay(d, p.delta || 1); break;
           case 'SET_ZOOM':
             if (p.deckId && p.deckId !== d.deckId) break;
             if (typeof p.page === 'number' && p.page !== d.page) break;
             d.zoom = clamp(p.zoom || 1, 1, 4);
             d.panX = d.zoom <= 1.005 ? 0 : (p.panX || 0);
             d.panY = d.zoom <= 1.005 ? 0 : (p.panY || 0);
-            onDisplayChanged(d, true, true);
+            onDisplayChanged(d, { reRender: true, pushRemote: true, slideListChanged: false });
             break;
           case 'SET_PAN':
             if (p.deckId && p.deckId !== d.deckId) break;
             if (typeof p.page === 'number' && p.page !== d.page) break;
             d.panX = p.panX || 0;
             d.panY = p.panY || 0;
-            onDisplayChanged(d, true, true);
+            onDisplayChanged(d, { reRender: true, pushRemote: true, slideListChanged: false });
             break;
           case 'TOGGLE_LOCK':
             d.locked = !d.locked;
-            onDisplayChanged(d, false, true);
+            onDisplayChanged(d, { reRender: false, pushRemote: true, slideListChanged: false });
             break;
           case 'TOGGLE_BLACK':
             d.black = !d.black;
             if (d.black) d.white = false;
-            onDisplayChanged(d, false, true);
+            onDisplayChanged(d, { reRender: false, pushRemote: true, slideListChanged: false });
             break;
           case 'TOGGLE_WHITE':
             d.white = !d.white;
             if (d.white) d.black = false;
-            onDisplayChanged(d, false, true);
+            onDisplayChanged(d, { reRender: false, pushRemote: true, slideListChanged: false });
             break;
         }
       }
@@ -610,35 +589,35 @@
     display.zoom = 1;
     display.panX = 0;
     display.panY = 0;
-    onDisplayChanged(display, true, true);
-    if (display.id === state.activeDisplayId) renderSlidePlaylist();
+    onDisplayChanged(display, { reRender: true, pushRemote: true, slideListChanged: true });
     renderDeckList(false);
     renderDisplayCards(false);
   }
 
-  // ================= CRISP VECTOR RENDERING =================
+  // ================= CRISP VECTOR RENDERING (MEMORY-SAFE) =================
   function cancelNextPreview() {
     clearTimeout(nextPreviewTimer);
     if (nextTask) { try { nextTask.cancel(); } catch (_) {} nextTask = null; }
   }
 
-  async function renderPdfToCanvas({ doc, deckId, pageNum, canvas, overlayCanvas, wrap, zoom, panX, panY, surround, genRef, taskRef, setRect, setOrig, drawOverlayFn, onDone }) {
+  async function renderPdfToCanvas({ doc, deckId, pageNum, canvas, overlayCanvas, scratchCanvas, wrap, zoom, panX, panY, surround, isFullscreen, genRef, taskRef, setRect, setOrig, drawOverlayFn, onDone }) {
     if (!doc || !wrap) {
       const ctx = canvas.getContext('2d');
       ctx.clearRect(0, 0, canvas.width, canvas.height);
+      canvas.style.transform = '';
+      canvas.style.transformOrigin = '';
+      if (overlayCanvas) { overlayCanvas.style.transform = ''; overlayCanvas.style.transformOrigin = ''; }
       setRect(null);
       if (drawOverlayFn) drawOverlayFn();
       return;
     }
 
-    const stageW = Math.max(1, wrap.clientWidth);
-    const stageH = Math.max(1, wrap.clientHeight);
+    const { w: stageW, h: stageH } = safeBoxSize(wrap);
     if (stageW < 10 || stageH < 10) return;
 
     const myGen = genRef.next();
     taskRef.cancel();
 
-    const tmp = document.createElement('canvas');
     try {
       const page = await doc.getPage(clamp(pageNum, 1, doc.numPages));
       if (myGen !== genRef.current()) return;
@@ -646,14 +625,24 @@
       const baseVp = page.getViewport({ scale: 1 });
       setOrig({ w: baseVp.width, h: baseVp.height });
       const rect = computeRect(stageW, stageH, baseVp.width, baseVp.height, zoom, panX, panY);
-      const effDpr = computeEffDpr(stageW, stageH);
+      const effDpr = computeEffDpr(stageW, stageH, isFullscreen);
       const bw = Math.max(1, Math.round(stageW * effDpr));
       const bh = Math.max(1, Math.round(stageH * effDpr));
-      const vp = page.getViewport({ scale: rect.fitScale * zoom * effDpr });
 
-      tmp.width = bw;
-      tmp.height = bh;
-      const tctx = tmp.getContext('2d', { alpha: false });
+      // Keep PDF.js internal rasterization <= 4096px (4K sharp, never freezes RAM/GPU)
+      const rawScale = rect.fitScale * zoom * effDpr;
+      const maxDim = Math.max(baseVp.width * rawScale, baseVp.height * rawScale);
+      const safeScale = maxDim > MAX_PDF_VP_DIM ? rawScale * (MAX_PDF_VP_DIM / maxDim) : rawScale;
+      const ratio = safeScale / rawScale;
+      const invRatio = ratio < 0.999 ? (1 / ratio) : 1;
+      const vp = page.getViewport({ scale: safeScale });
+
+      if (scratchCanvas.width !== bw || scratchCanvas.height !== bh) {
+        scratchCanvas.width = bw;
+        scratchCanvas.height = bh;
+      }
+      const tctx = scratchCanvas.getContext('2d', { alpha: false });
+      tctx.setTransform(1, 0, 0, 1, 0, 0);
       tctx.fillStyle = surround;
       tctx.fillRect(0, 0, bw, bh);
 
@@ -668,7 +657,11 @@
       tctx.beginPath();
       tctx.rect(rx, ry, rw, rh);
       tctx.clip();
-      const task = page.render({ canvasContext: tctx, viewport: vp, transform: [1, 0, 0, 1, rx, ry] });
+      const task = page.render({
+        canvasContext: tctx,
+        viewport: vp,
+        transform: [invRatio, 0, 0, invRatio, rx, ry]
+      });
       taskRef.set(task);
       await task.promise;
       tctx.restore();
@@ -680,9 +673,13 @@
         }
         const bctx = canvas.getContext('2d', { alpha: false });
         bctx.imageSmoothingEnabled = false;
-        bctx.drawImage(tmp, 0, 0);
+        bctx.drawImage(scratchCanvas, 0, 0);
         canvas.style.transform = '';
-        if (overlayCanvas) overlayCanvas.style.transform = '';
+        canvas.style.transformOrigin = '';
+        if (overlayCanvas) {
+          overlayCanvas.style.transform = '';
+          overlayCanvas.style.transformOrigin = '';
+        }
         setRect(rect);
         if (drawOverlayFn) drawOverlayFn();
         if (typeof onDone === 'function') onDone({ canvas, deckId, pageNum, zoom, rx, ry, rw, rh });
@@ -691,8 +688,6 @@
       if (err && err.name === 'RenderingCancelledException') return;
       console.error('[Render]', err);
     } finally {
-      tmp.width = 0;
-      tmp.height = 0;
       if (myGen === genRef.current()) taskRef.clear();
     }
   }
@@ -719,8 +714,8 @@
   }
 
   function drawOverlayLayer(canvas, wrap, rect, display) {
-    const stageW = Math.max(1, wrap.clientWidth);
-    const stageH = Math.max(1, wrap.clientHeight);
+    const { w: stageW, h: stageH } = safeBoxSize(wrap);
+    if (stageW < 1 || stageH < 1) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const ow = Math.round(stageW * dpr);
     const oh = Math.round(stageH * dpr);
@@ -785,11 +780,11 @@
       const cur = getActiveDisplay();
       if (!cur || cur.deckId !== targetDeckId || cur.page !== targetPage) return;
       if (isHighPriorityBusy()) {
-        nextPreviewTimer = setTimeout(() => renderNextPreview(cur, doc), 280);
+        nextPreviewTimer = setTimeout(() => renderNextPreview(cur, doc), 320);
         return;
       }
       renderNextPreview(cur, doc);
-    }, 240);
+    }, 300);
   }
 
   function updateStageHeaderAndButtons(d) {
@@ -827,17 +822,20 @@
       return;
     }
 
+    lastStageSize = safeBoxSize(dom.stageWrap);
     renderPdfToCanvas({
       doc,
       deckId: d.deckId,
       pageNum: d.page,
       canvas: dom.baseCanvas,
       overlayCanvas: dom.overlayCanvas,
+      scratchCanvas: stageScratchCanvas,
       wrap: dom.stageWrap,
       zoom: d.zoom,
       panX: d.panX,
       panY: d.panY,
       surround: '#0c0c10',
+      isFullscreen: false,
       genRef: { next: () => ++stageGen, current: () => stageGen },
       taskRef: {
         cancel: () => { if (stageTask) { try { stageTask.cancel(); } catch (_) {} stageTask = null; } },
@@ -866,11 +864,11 @@
     dom.fsLock.classList.toggle('is-active', d.locked);
     dom.fsBlack.classList.toggle('is-active', d.black);
     dom.fsWhite.classList.toggle('is-active', d.white);
-
     dom.fsVeil.classList.toggle('hidden', !d.black && !d.white);
     dom.fsVeil.classList.toggle('veil-black', d.black);
     dom.fsVeil.classList.toggle('veil-white', d.white && !d.black);
 
+    lastFsSize = safeBoxSize(dom.fsWrap);
     const doc = deck ? pdfDocs.get(deck.id) : null;
     renderPdfToCanvas({
       doc,
@@ -878,11 +876,13 @@
       pageNum: d.page,
       canvas: dom.fsBaseCanvas,
       overlayCanvas: dom.fsOverlayCanvas,
+      scratchCanvas: fsScratchCanvas,
       wrap: dom.fsWrap,
       zoom: d.zoom,
       panX: d.panX,
       panY: d.panY,
       surround: '#000000',
+      isFullscreen: true,
       genRef: { next: () => ++fsGen, current: () => fsGen },
       taskRef: {
         cancel: () => { if (fsTask) { try { fsTask.cancel(); } catch (_) {} fsTask = null; } },
@@ -910,14 +910,12 @@
     try {
       const page = await doc.getPage(d.page + 1);
       if (nextGenId !== nextGen) return;
-      const box = canvas.getBoundingClientRect();
-      const w = Math.max(200, Math.min(480, Math.round(box.width * 1.5)));
-      const h = Math.max(112, Math.min(270, Math.round(box.height * 1.5)));
+      const w = 320;
+      const h = 180;
       const vp0 = page.getViewport({ scale: 1 });
       const scale = Math.min(w / vp0.width, h / vp0.height);
       const vp = page.getViewport({ scale });
-      canvas.width = w;
-      canvas.height = h;
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
       ctx.fillStyle = '#0c0c10';
       ctx.fillRect(0, 0, w, h);
       const tx = Math.round((w - vp.width) / 2);
@@ -932,7 +930,7 @@
     }
   }
 
-  function enqueueThumb(canvas, doc, pageNum, maxWidth = 140) {
+  function enqueueThumb(canvas, doc, pageNum, maxWidth = 110) {
     thumbQueue.push({ canvas, doc, pageNum, maxWidth });
     if (!thumbRunning) pumpThumbs();
   }
@@ -941,7 +939,7 @@
     thumbRunning = true;
     while (thumbQueue.length > 0) {
       if (isHighPriorityBusy()) {
-        await new Promise((r) => setTimeout(r, 140));
+        await new Promise((r) => setTimeout(r, 180));
         continue;
       }
       const job = thumbQueue.shift();
@@ -959,12 +957,12 @@
         ctx.fillRect(0, 0, job.canvas.width, job.canvas.height);
         await page.render({ canvasContext: ctx, viewport: vp }).promise;
       } catch (_) {}
-      await new Promise((r) => setTimeout(r, 18));
+      await new Promise((r) => setTimeout(r, 45));
     }
     thumbRunning = false;
   }
 
-  // ================= IN-PLACE UI LISTS (NEVER SWALLOW CLICKS) =================
+  // ================= IN-PLACE UI LISTS =================
   function renderDeckList(forceRebuild = false) {
     dom.deckCount.textContent = String(state.decks.length);
     const ad = getActiveDisplay();
@@ -996,10 +994,7 @@
         <button class="btn-danger-icon" type="button" title="ลบไฟล์นี้">✕</button>
       `;
       item.addEventListener('click', (e) => {
-        if (e.target.closest('.btn-danger-icon')) {
-          deleteDeck(deck.id);
-          return;
-        }
+        if (e.target.closest('.btn-danger-icon')) { deleteDeck(deck.id); return; }
         assignDeckToDisplay(getActiveDisplay(), deck.id);
       });
       deckItemEls.set(deck.id, item);
@@ -1043,11 +1038,12 @@
           slideThumbObserver.unobserve(row);
           const canvas = row.querySelector('canvas');
           const pNum = Number(row.dataset.page);
-          if (canvas && pNum >= 1) enqueueThumb(canvas, doc, pNum, 140);
+          if (canvas && pNum >= 1) enqueueThumb(canvas, doc, pNum, 110);
         });
-      }, { root: dom.slideList, rootMargin: '240px 0px' });
+      }, { root: dom.slideList, rootMargin: '160px 0px' });
     }
 
+    const frag = document.createDocumentFragment();
     for (let p = 1; p <= deck.pageCount; p++) {
       const row = document.createElement('div');
       row.className = `slide-item${p === d.page ? ' active' : ''}`;
@@ -1067,12 +1063,15 @@
         cur.zoom = 1;
         cur.panX = 0;
         cur.panY = 0;
-        onDisplayChanged(cur, true, true);
+        onDisplayChanged(cur, { reRender: true, pushRemote: true, slideListChanged: true });
       });
-      dom.slideList.appendChild(row);
-      if (slideThumbObserver) slideThumbObserver.observe(row);
-      else if (p <= 12) enqueueThumb(row.querySelector('canvas'), doc, p, 140);
+      frag.appendChild(row);
     }
+    dom.slideList.appendChild(frag);
+    Array.from(dom.slideList.children).forEach((row, idx) => {
+      if (slideThumbObserver) slideThumbObserver.observe(row);
+      else if (idx < 10) enqueueThumb(row.querySelector('canvas'), doc, idx + 1, 110);
+    });
   }
 
   function renderDisplayCards(forceRebuild = false) {
@@ -1084,7 +1083,6 @@
       screenSig !== cardsScreenSignature;
 
     if (!needRebuild) {
-      // Fast in-place patch so buttons are NEVER destroyed mid-click
       state.displays.forEach((d) => {
         const ref = displayCardEls.get(d.id);
         if (!ref) return;
@@ -1163,7 +1161,7 @@
       if (screenSel) screenSel.addEventListener('change', (e) => { d.screenIndex = e.target.value; });
       lockBtn.addEventListener('click', () => {
         d.locked = !d.locked;
-        onDisplayChanged(d, false, true);
+        onDisplayChanged(d, { reRender: false, pushRemote: true, slideListChanged: false });
       });
       popBtn.addEventListener('click', () => openProjector(d));
       prevBtn.addEventListener('click', () => stepDisplay(d, -1));
@@ -1175,11 +1173,12 @@
   }
 
   // ================= DISPLAY ACTIONS =================
-  function onDisplayChanged(d, reRenderStage = true, forcePushRemote = false) {
+  function onDisplayChanged(d, opts = {}) {
+    const { reRender = true, pushRemote = false, slideListChanged = false } = opts;
     syncProjector(d);
     renderDisplayCards(false);
     if (d.id === state.activeDisplayId) {
-      if (reRenderStage) {
+      if (reRender) {
         renderMainStage();
       } else {
         updateStageHeaderAndButtons(d);
@@ -1192,10 +1191,10 @@
           dom.fsVeil.classList.toggle('veil-white', d.white && !d.black);
         }
       }
-      renderSlidePlaylist();
+      if (slideListChanged) renderSlidePlaylist();
     }
-    if (forcePushRemote || state.remoteConns.size > 0) {
-      pushRemoteUpdateImmediate(d.id, reRenderStage);
+    if (pushRemote && state.remoteConns.size > 0) {
+      pushRemoteUpdateImmediate(d.id, slideListChanged);
     }
   }
 
@@ -1219,20 +1218,20 @@
     d.zoom = 1;
     d.panX = 0;
     d.panY = 0;
-    onDisplayChanged(d, true, true);
+    onDisplayChanged(d, { reRender: true, pushRemote: true, slideListChanged: true });
   }
 
-  function setZoomAt(d, newZoom, focusClientX, focusClientY, wrapEl, rectObj, origObj, immediate = false) {
+  function setZoomAt(d, newZoom, focusClientX, focusClientY, wrapEl, baseEl, overlayEl, rectObj, origObj, immediate = false) {
     const z = Math.abs(newZoom - 1) < 0.02 ? 1 : clamp(newZoom, 1, 4);
     if (!d.deckId || !rectObj || !wrapEl) {
       d.zoom = z;
       d.panX = 0;
       d.panY = 0;
-      onDisplayChanged(d, true, true);
+      onDisplayChanged(d, { reRender: true, pushRemote: true, slideListChanged: false });
       return;
     }
-    const stageW = Math.max(1, wrapEl.clientWidth);
-    const stageH = Math.max(1, wrapEl.clientHeight);
+
+    const { w: stageW, h: stageH } = safeBoxSize(wrapEl);
     let nx = 0.5;
     let ny = 0.5;
     const box = wrapEl.getBoundingClientRect();
@@ -1240,6 +1239,7 @@
       nx = clamp((focusClientX - box.left - rectObj.left) / Math.max(1, rectObj.drawW), 0, 1);
       ny = clamp((focusClientY - box.top - rectObj.top) / Math.max(1, rectObj.drawH), 0, 1);
     }
+
     const fitScale = Math.min(stageW / origObj.w, stageH / origObj.h);
     const fitW = origObj.w * fitScale;
     const fitH = origObj.h * fitScale;
@@ -1255,6 +1255,7 @@
       panX = clamp(((lx - nx * newDrawW) - (stageW - newDrawW) / 2) / Math.max(1, fitW), -maxPan, maxPan);
       panY = clamp(((ly - ny * newDrawH) - (stageH - newDrawH) / 2) / Math.max(1, fitH), -maxPan, maxPan);
     }
+
     d.zoom = z;
     d.panX = panX;
     d.panY = panY;
@@ -1263,14 +1264,31 @@
 
     clearTimeout(wheelTimer);
     if (immediate) {
-      onDisplayChanged(d, true, true);
+      onDisplayChanged(d, { reRender: true, pushRemote: true, slideListChanged: false });
       return;
     }
+
+    // Smooth 60fps GPU preview while wheel-scrolling, crisp vector re-render 150ms after stop
+    if (baseEl && rectObj.drawW > 0) {
+      const preview = computeRect(stageW, stageH, origObj.w, origObj.h, z, panX, panY);
+      const s = preview.drawW / rectObj.drawW;
+      const tx = preview.left - rectObj.left * s;
+      const ty = preview.top - rectObj.top * s;
+      baseEl.style.transformOrigin = '0 0';
+      baseEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${s})`;
+      if (overlayEl) {
+        overlayEl.style.transformOrigin = '0 0';
+        overlayEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${s})`;
+      }
+    }
+
     const targetDeckId = d.deckId;
     const targetPage = d.page;
     wheelTimer = setTimeout(() => {
-      if (d.deckId === targetDeckId && d.page === targetPage) onDisplayChanged(d, true, true);
-    }, 45);
+      if (d.deckId === targetDeckId && d.page === targetPage) {
+        onDisplayChanged(d, { reRender: true, pushRemote: true, slideListChanged: false });
+      }
+    }, 150);
   }
 
   function openProjector(d) {
@@ -1281,10 +1299,7 @@
     }
     const url = `./projector.html?display=${encodeURIComponent(d.id)}`;
     const win = window.open(url, `slidedeck_proj_${d.id}`, features);
-    if (!win) {
-      showToast('เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป — กรุณาอนุญาต Pop-up');
-      return;
-    }
+    if (!win) { showToast('เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป — กรุณาอนุญาต Pop-up'); return; }
     popWins.set(d.id, win);
     win.focus();
     setTimeout(() => syncProjector(d), 450);
@@ -1339,14 +1354,14 @@
       const d = getActiveDisplay();
       if (!d.deckId) return;
       e.preventDefault();
-      setZoomAt(d, d.zoom + (e.deltaY < 0 ? 0.25 : -0.25), e.clientX, e.clientY, wrapEl, getRect(), getOrig(), false);
+      setZoomAt(d, d.zoom + (e.deltaY < 0 ? 0.25 : -0.25), e.clientX, e.clientY, wrapEl, baseEl, overlayEl, getRect(), getOrig(), false);
     }, { passive: false });
 
     wrapEl.addEventListener('dblclick', (e) => {
       const d = getActiveDisplay();
       if (!d.deckId || state.tool === 'pen') return;
-      if (d.zoom > 1.05) setZoomAt(d, 1, undefined, undefined, wrapEl, getRect(), getOrig(), true);
-      else setZoomAt(d, 2, e.clientX, e.clientY, wrapEl, getRect(), getOrig(), true);
+      if (d.zoom > 1.05) setZoomAt(d, 1, undefined, undefined, wrapEl, baseEl, overlayEl, getRect(), getOrig(), true);
+      else setZoomAt(d, 2, e.clientX, e.clientY, wrapEl, baseEl, overlayEl, getRect(), getOrig(), true);
     });
 
     wrapEl.addEventListener('pointerdown', (e) => {
@@ -1396,7 +1411,9 @@
         const newY = clamp(draggingPan.panY + dy / Math.max(1, draggingPan.fitH), -maxPan, maxPan);
         const vdx = (newX - draggingPan.panX) * draggingPan.fitW;
         const vdy = (newY - draggingPan.panY) * draggingPan.fitH;
+        baseEl.style.transformOrigin = '0 0';
         baseEl.style.transform = `translate3d(${vdx}px, ${vdy}px, 0)`;
+        overlayEl.style.transformOrigin = '0 0';
         overlayEl.style.transform = `translate3d(${vdx}px, ${vdy}px, 0)`;
         d.panX = newX;
         d.panY = newY;
@@ -1409,7 +1426,7 @@
         state.laser[d.id] = { active: true, x, y };
         drawOverlayLayer(overlayEl, wrapEl, rect, d);
         const now = Date.now();
-        if (now - lastLaserTs > 30) { lastLaserTs = now; syncLaserToProjector(d.id); }
+        if (now - lastLaserTs > 32) { lastLaserTs = now; syncLaserToProjector(d.id); }
       }
     });
 
@@ -1419,7 +1436,7 @@
       if (draggingPan) {
         draggingPan = null;
         wrapEl.classList.remove('panning');
-        onDisplayChanged(d, true, true);
+        onDisplayChanged(d, { reRender: true, pushRemote: true, slideListChanged: false });
       }
     };
     wrapEl.addEventListener('pointerup', finishPointer);
@@ -1462,11 +1479,12 @@
           sorterThumbObserver.unobserve(card);
           const canvas = card.querySelector('canvas');
           const pNum = Number(card.dataset.page);
-          if (canvas && pNum >= 1) enqueueThumb(canvas, doc, pNum, 260);
+          if (canvas && pNum >= 1) enqueueThumb(canvas, doc, pNum, 220);
         });
-      }, { root: dom.sorterGrid, rootMargin: '300px 0px' });
+      }, { root: dom.sorterGrid, rootMargin: '220px 0px' });
     }
 
+    const frag = document.createDocumentFragment();
     for (let p = 1; p <= deck.pageCount; p++) {
       const card = document.createElement('div');
       card.className = `sorter-item${p === d.page ? ' active' : ''}`;
@@ -1480,12 +1498,15 @@
         d.panX = 0;
         d.panY = 0;
         closeSlideSorter();
-        onDisplayChanged(d, true, true);
+        onDisplayChanged(d, { reRender: true, pushRemote: true, slideListChanged: true });
       });
-      dom.sorterGrid.appendChild(card);
-      if (sorterThumbObserver) sorterThumbObserver.observe(card);
-      else if (p <= 24) enqueueThumb(card.querySelector('canvas'), doc, p, 260);
+      frag.appendChild(card);
     }
+    dom.sorterGrid.appendChild(frag);
+    Array.from(dom.sorterGrid.children).forEach((card, idx) => {
+      if (sorterThumbObserver) sorterThumbObserver.observe(card);
+      else if (idx < 20) enqueueThumb(card.querySelector('canvas'), doc, idx + 1, 220);
+    });
   }
 
   function formatTimer(sec) {
@@ -1631,7 +1652,7 @@
         const hit = remotePreviewCache.get(`${cur.deckId}:${cur.page}`);
         if (hit) { sendRemotePayload(cur, hit, ++remotePreviewSeq, targetConn); return; }
         queueRemoteRender(cur.id, ++remotePreviewSeq, targetConn);
-      }, 650);
+      }, 700);
       remoteFallbackTimers.set(d.id, tid);
     }
   }
@@ -1639,7 +1660,7 @@
   function scheduleNoteSync(displayId) {
     if (!state.remoteConns.size) return;
     clearTimeout(noteSyncTimer);
-    noteSyncTimer = setTimeout(() => pushRemoteUpdateImmediate(displayId, false), 90);
+    noteSyncTimer = setTimeout(() => pushRemoteUpdateImmediate(displayId, false), 120);
   }
 
   function scheduleIdleRemotePrefetch() {
@@ -1655,7 +1676,7 @@
         if (!remotePreviewCache.has(pKey)) remotePrefetchQueue.set(pKey, { deckId: d.deckId, page: d.page + 1 });
       }
       if (remotePrefetchQueue.size > 0 && !remoteRenderBusy) pumpRemoteRender();
-    }, 350);
+    }, 450);
   }
 
   function waitPromiseWithTimeout(promise, ms) {
@@ -1693,7 +1714,7 @@
           await renderRemoteSlideNow(job.displayId, job.seq, job.targetConn, 0);
         } else if (remotePrefetchQueue.size > 0) {
           if (!state.remoteConns.size) { remotePrefetchQueue.clear(); break; }
-          if (isHostRenderActive()) { await new Promise((r) => setTimeout(r, 200)); continue; }
+          if (isHostRenderActive()) { await new Promise((r) => setTimeout(r, 240)); continue; }
           const pKey = remotePrefetchQueue.keys().next().value;
           const pJob = remotePrefetchQueue.get(pKey);
           remotePrefetchQueue.delete(pKey);
@@ -1816,28 +1837,26 @@
 
     targets.forEach((d) => {
       switch (cmd.type) {
-        case 'STEP':
-          stepDisplay(d, cmd.delta || 1);
-          break;
+        case 'STEP': stepDisplay(d, cmd.delta || 1); break;
         case 'LOCK':
           d.locked = !d.locked;
-          onDisplayChanged(d, false, true);
+          onDisplayChanged(d, { reRender: false, pushRemote: true, slideListChanged: false });
           break;
         case 'BLACK':
           d.black = !d.black;
           if (d.black) d.white = false;
-          onDisplayChanged(d, false, true);
+          onDisplayChanged(d, { reRender: false, pushRemote: true, slideListChanged: false });
           break;
         case 'ZOOM':
           d.zoom = clamp(cmd.zoom || 1, 1, 4);
           d.panX = d.zoom <= 1.005 ? 0 : (cmd.panX || 0);
           d.panY = d.zoom <= 1.005 ? 0 : (cmd.panY || 0);
-          onDisplayChanged(d, true, false);
+          onDisplayChanged(d, { reRender: true, pushRemote: false, slideListChanged: false });
           break;
         case 'PAN':
           d.panX = clamp(cmd.panX || 0, -Math.max(0, (d.zoom - 1) / 2), Math.max(0, (d.zoom - 1) / 2));
           d.panY = clamp(cmd.panY || 0, -Math.max(0, (d.zoom - 1) / 2), Math.max(0, (d.zoom - 1) / 2));
-          onDisplayChanged(d, true, false);
+          onDisplayChanged(d, { reRender: true, pushRemote: false, slideListChanged: false });
           break;
         case 'LASER':
           state.laser[d.id] = cmd.active ? { active: true, x: cmd.x, y: cmd.y } : null;
@@ -1851,28 +1870,14 @@
     });
   }
 
-  // ================= STREAMLINED REMOTE CLIENT (SPLIT A/B + SYNC ALL) =================
+  // ================= REMOTE CLIENT (SPLIT A/B + SYNC ALL) =================
   function ensurePaneState(displayId) {
     const id = String(displayId || 'A');
     if (!state.remoteClient.panes[id]) {
       state.remoteClient.panes[id] = {
-        id,
-        deckId: '',
-        page: 0,
-        total: 0,
-        zoom: 1,
-        panX: 0,
-        panY: 0,
-        locked: false,
-        black: false,
-        note: '',
-        noteOpen: false,
-        dataUrl: null,
-        shownKey: '',
-        expectedKey: '',
-        loading: false,
-        metaSeq: 0,
-        laserMode: false
+        id, deckId: '', page: 0, total: 0, zoom: 1, panX: 0, panY: 0,
+        locked: false, black: false, note: '', noteOpen: false,
+        dataUrl: null, shownKey: '', expectedKey: '', loading: false, metaSeq: 0, laserMode: false
       };
     }
     return state.remoteClient.panes[id];
@@ -1970,15 +1975,12 @@
     dom.rmModeAll.classList.toggle('active', isAll);
     dom.remoteApp.classList.toggle('remote-all-mode', isAll);
     dom.rmAllBar.classList.toggle('hidden', !isAll);
-    requestAnimationFrame(() => {
-      for (const id of splitPaneEls.keys()) applyPaneTransform(id);
-    });
+    requestAnimationFrame(() => { for (const id of splitPaneEls.keys()) applyPaneTransform(id); });
   }
 
   function buildSplitPanes() {
     const displays = (state.remoteClient.displays && state.remoteClient.displays.length)
-      ? state.remoteClient.displays
-      : ['A', 'B'];
+      ? state.remoteClient.displays : ['A', 'B'];
     const sig = displays.join(',');
     if (dom.rmSplitView.dataset.displays === sig) {
       displays.forEach((id) => renderSplitPaneState(id));
@@ -2072,20 +2074,12 @@
       refs.btnNext.addEventListener('click', () => { buzz(); sendRemote({ type: 'STEP', delta: 1, target: id }); });
       refs.btnLock.addEventListener('click', () => { buzz(); sendRemote({ type: 'LOCK', target: id }); });
       refs.btnBlack.addEventListener('click', () => { buzz(); sendRemote({ type: 'BLACK', target: id }); });
-      refs.btnNote.addEventListener('click', () => {
-        buzz();
-        const ps = ensurePaneState(id);
-        ps.noteOpen = !ps.noteOpen;
-        renderSplitPaneState(id);
-      });
+      refs.btnNote.addEventListener('click', () => { buzz(); const ps = ensurePaneState(id); ps.noteOpen = !ps.noteOpen; renderSplitPaneState(id); });
       refs.btnLaser.addEventListener('click', () => {
         buzz();
         const ps = ensurePaneState(id);
         ps.laserMode = !ps.laserMode;
-        if (!ps.laserMode) {
-          refs.laserDot.classList.add('hidden');
-          sendRemote({ type: 'LASER', active: false, target: id });
-        }
+        if (!ps.laserMode) { refs.laserDot.classList.add('hidden'); sendRemote({ type: 'LASER', active: false, target: id }); }
         renderSplitPaneState(id);
       });
       refs.btnZOut.addEventListener('click', () => sendPaneZoom(ensurePaneState(id).zoom - 0.25));
@@ -2103,10 +2097,7 @@
         refs.laserDot.style.top = `${offsetY + ly * fitH}px`;
         refs.laserDot.classList.remove('hidden');
         const now = Date.now();
-        if (now - lastLaserTs > 28) {
-          lastLaserTs = now;
-          sendRemote({ type: 'LASER', active: true, x: lx, y: ly, target: id });
-        }
+        if (now - lastLaserTs > 30) { lastLaserTs = now; sendRemote({ type: 'LASER', active: true, x: lx, y: ly, target: id }); }
       };
 
       refs.preview.addEventListener('pointerdown', (e) => {
@@ -2126,22 +2117,13 @@
       refs.preview.addEventListener('pointercancel', endPaneLaser);
       refs.preview.addEventListener('lostpointercapture', endPaneLaser);
 
-      let panStart = null;
-      let swipeStart = null;
-      let pinchStart = null;
-      let lastTap = 0;
-      let lastPanTs = 0;
-
+      let panStart = null, swipeStart = null, pinchStart = null, lastTap = 0, lastPanTs = 0;
       refs.preview.addEventListener('touchstart', (e) => {
         const ps = ensurePaneState(id);
         if (ps.laserMode || e.target.closest('.rm-pane-note')) return;
         if (e.touches.length === 2) {
-          pinchStart = {
-            dist: Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY),
-            zoom: ps.zoom
-          };
-          panStart = null;
-          swipeStart = null;
+          pinchStart = { dist: Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY), zoom: ps.zoom };
+          panStart = null; swipeStart = null;
           return;
         }
         if (e.touches.length === 1) {
@@ -2181,31 +2163,21 @@
           ps.panY = clamp(panStart.panY + (t.clientY - panStart.y) / Math.max(1, panStart.fitH), -maxPan, maxPan);
           applyPaneTransform(id);
           const now = Date.now();
-          if (now - lastPanTs > 50) {
-            lastPanTs = now;
-            sendRemote({ type: 'PAN', target: id, panX: ps.panX, panY: ps.panY });
-          }
+          if (now - lastPanTs > 60) { lastPanTs = now; sendRemote({ type: 'PAN', target: id, panX: ps.panX, panY: ps.panY }); }
         }
       }, { passive: false });
 
       refs.preview.addEventListener('touchend', (e) => {
         const ps = ensurePaneState(id);
         if (ps.laserMode) return;
-        if (pinchStart && e.touches.length < 2) {
-          pinchStart = null;
-          sendRemote({ type: 'ZOOM', target: id, zoom: ps.zoom, panX: ps.panX, panY: ps.panY });
-        }
-        if (panStart) {
-          panStart = null;
-          sendRemote({ type: 'PAN', target: id, panX: ps.panX, panY: ps.panY });
-        }
+        if (pinchStart && e.touches.length < 2) { pinchStart = null; sendRemote({ type: 'ZOOM', target: id, zoom: ps.zoom, panX: ps.panX, panY: ps.panY }); }
+        if (panStart) { panStart = null; sendRemote({ type: 'PAN', target: id, panX: ps.panX, panY: ps.panY }); }
         if (swipeStart && e.changedTouches[0]) {
           const dx = e.changedTouches[0].clientX - swipeStart.x;
           const dy = e.changedTouches[0].clientY - swipeStart.y;
           if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy)) {
             buzz();
-            const target = state.remoteMode === 'ALL' ? 'ALL' : id;
-            sendRemote({ type: 'STEP', delta: dx < 0 ? 1 : -1, target });
+            sendRemote({ type: 'STEP', delta: dx < 0 ? 1 : -1, target: state.remoteMode === 'ALL' ? 'ALL' : id });
           }
           swipeStart = null;
         }
@@ -2214,7 +2186,6 @@
       dom.rmSplitView.appendChild(pane);
       renderSplitPaneState(id);
     });
-
     syncRemoteModeUi();
   }
 
@@ -2224,7 +2195,6 @@
     dom.desktopApp.classList.add('hidden');
     dom.remoteApp.classList.remove('hidden');
     buildSplitPanes();
-
     if (prefillCode) {
       dom.rmJoinInput.value = prefillCode.toUpperCase();
       connectRemoteClient(prefillCode.toUpperCase());
@@ -2234,13 +2204,8 @@
     }
   }
 
-  function sendRemote(msg) {
-    safeSendConn(state.remoteClient.conn, { ...msg, target: msg.target || 'ALL' });
-  }
-
-  function makePageKey(msg) {
-    return (msg.total || 0) > 0 ? `${msg.deckId || ''}:${msg.page || 0}` : '';
-  }
+  function sendRemote(msg) { safeSendConn(state.remoteClient.conn, { ...msg, target: msg.target || 'ALL' }); }
+  function makePageKey(msg) { return (msg.total || 0) > 0 ? `${msg.deckId || ''}:${msg.page || 0}` : ''; }
 
   function applyIncomingPaneMeta(msg) {
     const ps = ensurePaneState(msg.displayId || 'A');
@@ -2318,15 +2283,9 @@
             if (typeof msg.seq === 'number' && msg.seq < ps.metaSeq) return;
             if (typeof msg.seq === 'number') ps.metaSeq = msg.seq;
             applyIncomingPaneMeta(msg);
-            if ((msg.total || 0) === 0) {
-              clearRemoteRetry(id);
-              ps.loading = false;
-            } else if (ps.shownKey !== ps.expectedKey) {
-              ps.loading = true;
-              scheduleRemotePullRetry(id, ps.expectedKey, 0);
-            } else {
-              ps.loading = false;
-            }
+            if ((msg.total || 0) === 0) { clearRemoteRetry(id); ps.loading = false; }
+            else if (ps.shownKey !== ps.expectedKey) { ps.loading = true; scheduleRemotePullRetry(id, ps.expectedKey, 0); }
+            else { ps.loading = false; }
             renderSplitPaneState(id);
           } else if (msg.type === 'PREVIEW') {
             const id = msg.displayId || 'A';
@@ -2335,7 +2294,6 @@
             const isNewerMeta = typeof msg.seq !== 'number' || msg.seq >= ps.metaSeq;
             const matchesExpected = Boolean(imgKey && imgKey === ps.expectedKey);
             if (!isNewerMeta && !matchesExpected) return;
-
             if (isNewerMeta) {
               if (typeof msg.seq === 'number') ps.metaSeq = msg.seq;
               applyIncomingPaneMeta(msg);
@@ -2354,21 +2312,10 @@
             renderSplitPaneState(id);
           }
         });
-        conn.on('close', () => {
-          clearAllRemoteRetries();
-          dom.rmRoomStatus.textContent = 'การเชื่อมต่อหลุด';
-          dom.rmRoomStatus.classList.remove('ok');
-        });
-        conn.on('error', () => {
-          dom.rmRoomStatus.textContent = 'ส่งข้อมูลขัดข้อง';
-          dom.rmRoomStatus.classList.remove('ok');
-        });
+        conn.on('close', () => { clearAllRemoteRetries(); dom.rmRoomStatus.textContent = 'การเชื่อมต่อหลุด'; dom.rmRoomStatus.classList.remove('ok'); });
+        conn.on('error', () => { dom.rmRoomStatus.textContent = 'ส่งข้อมูลขัดข้อง'; dom.rmRoomStatus.classList.remove('ok'); });
       });
-
-      peer.on('error', () => {
-        dom.rmJoinError.textContent = 'เชื่อมต่อห้องไม่ได้ — ตรวจสอบรหัสห้องและอินเทอร์เน็ต';
-        dom.rmRoomStatus.textContent = 'เชื่อมต่อไม่สำเร็จ';
-      });
+      peer.on('error', () => { dom.rmJoinError.textContent = 'เชื่อมต่อห้องไม่ได้ — ตรวจสอบรหัสห้องและอินเทอร์เน็ต'; dom.rmRoomStatus.textContent = 'เชื่อมต่อไม่สำเร็จ'; });
     } catch (_) {
       dom.rmJoinError.textContent = 'โหลดระบบเชื่อมต่อไม่สำเร็จ';
     }
@@ -2378,27 +2325,18 @@
     const buzz = () => navigator.vibrate?.(12);
     on(dom.rmJoinBtn, 'click', () => connectRemoteClient(dom.rmJoinInput.value));
     on(dom.rmJoinInput, 'keydown', (e) => { if (e.key === 'Enter') connectRemoteClient(dom.rmJoinInput.value); });
-
     on(dom.rmModeSplit, 'click', () => { state.remoteMode = 'SPLIT'; syncRemoteModeUi(); });
     on(dom.rmModeAll, 'click', () => { state.remoteMode = 'ALL'; syncRemoteModeUi(); });
-
     on(dom.rmAllPrev, 'click', () => { buzz(); sendRemote({ type: 'STEP', delta: -1, target: 'ALL' }); });
     on(dom.rmAllNext, 'click', () => { buzz(); sendRemote({ type: 'STEP', delta: 1, target: 'ALL' }); });
     on(dom.rmAllBlack, 'click', () => { buzz(); sendRemote({ type: 'BLACK', target: 'ALL' }); });
     on(dom.rmAllLock, 'click', () => { buzz(); sendRemote({ type: 'LOCK', target: 'ALL' }); });
-
     on(dom.rmBackToHost, 'click', () => {
       clearAllRemoteRetries();
       state.remoteActive = false;
       dom.remoteApp.classList.add('hidden');
       dom.desktopApp.classList.remove('hidden');
       renderMainStage();
-    });
-
-    on(window, 'resize', () => {
-      if (state.remoteActive) {
-        for (const id of splitPaneEls.keys()) applyPaneTransform(id);
-      }
     });
     on(document, 'visibilitychange', () => {
       if (!document.hidden && state.remoteActive && state.remoteClient.conn?.open) {
@@ -2440,11 +2378,7 @@
       const url = buildRemoteUrl();
       try { await navigator.clipboard.writeText(url); } catch (_) {
         const ta = document.createElement('textarea');
-        ta.value = url;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        ta.remove();
+        ta.value = url; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
       }
       showToast('คัดลอกลิงก์แล้ว');
     });
@@ -2452,9 +2386,9 @@
 
     on(dom.btnPrev, 'click', () => stepDisplay(getActiveDisplay(), -1));
     on(dom.btnNext, 'click', () => stepDisplay(getActiveDisplay(), 1));
-    on(dom.btnZoomOut, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, d.zoom - 0.25, undefined, undefined, dom.stageWrap, stageRect, stageOrig, true); });
-    on(dom.btnZoomReset, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, 1, undefined, undefined, dom.stageWrap, stageRect, stageOrig, true); });
-    on(dom.btnZoomIn, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, d.zoom + 0.25, undefined, undefined, dom.stageWrap, stageRect, stageOrig, true); });
+    on(dom.btnZoomOut, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, d.zoom - 0.25, undefined, undefined, dom.stageWrap, dom.baseCanvas, dom.overlayCanvas, stageRect, stageOrig, true); });
+    on(dom.btnZoomReset, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, 1, undefined, undefined, dom.stageWrap, dom.baseCanvas, dom.overlayCanvas, stageRect, stageOrig, true); });
+    on(dom.btnZoomIn, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, d.zoom + 0.25, undefined, undefined, dom.stageWrap, dom.baseCanvas, dom.overlayCanvas, stageRect, stageOrig, true); });
 
     on(dom.btnLaser, 'click', () => { state.tool = state.tool === 'laser' ? 'none' : 'laser'; updateStageHeaderAndButtons(getActiveDisplay()); });
     on(dom.btnPen, 'click', () => { state.tool = state.tool === 'pen' ? 'none' : 'pen'; updateStageHeaderAndButtons(getActiveDisplay()); });
@@ -2474,9 +2408,9 @@
       syncProjector(d);
     });
 
-    on(dom.btnLock, 'click', () => { const d = getActiveDisplay(); d.locked = !d.locked; onDisplayChanged(d, false, true); });
-    on(dom.btnBlack, 'click', () => { const d = getActiveDisplay(); d.black = !d.black; if (d.black) d.white = false; onDisplayChanged(d, false, true); });
-    on(dom.btnWhite, 'click', () => { const d = getActiveDisplay(); d.white = !d.white; if (d.white) d.black = false; onDisplayChanged(d, false, true); });
+    on(dom.btnLock, 'click', () => { const d = getActiveDisplay(); d.locked = !d.locked; onDisplayChanged(d, { reRender: false, pushRemote: true }); });
+    on(dom.btnBlack, 'click', () => { const d = getActiveDisplay(); d.black = !d.black; if (d.black) d.white = false; onDisplayChanged(d, { reRender: false, pushRemote: true }); });
+    on(dom.btnWhite, 'click', () => { const d = getActiveDisplay(); d.white = !d.white; if (d.white) d.black = false; onDisplayChanged(d, { reRender: false, pushRemote: true }); });
 
     on(dom.btnFullModal, 'click', () => {
       dom.fsModal.classList.remove('hidden');
@@ -2486,12 +2420,12 @@
     on(dom.fsClose, 'click', () => { dom.fsModal.classList.add('hidden'); renderMainStage(); });
     on(dom.fsPrev, 'click', () => stepDisplay(getActiveDisplay(), -1));
     on(dom.fsNext, 'click', () => stepDisplay(getActiveDisplay(), 1));
-    on(dom.fsZoomOut, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, d.zoom - 0.25, undefined, undefined, dom.fsWrap, fsRect, fsOrig, true); });
-    on(dom.fsZoomReset, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, 1, undefined, undefined, dom.fsWrap, fsRect, fsOrig, true); });
-    on(dom.fsZoomIn, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, d.zoom + 0.25, undefined, undefined, dom.fsWrap, fsRect, fsOrig, true); });
-    on(dom.fsLock, 'click', () => { const d = getActiveDisplay(); d.locked = !d.locked; onDisplayChanged(d, false, true); });
-    on(dom.fsBlack, 'click', () => { const d = getActiveDisplay(); d.black = !d.black; if (d.black) d.white = false; onDisplayChanged(d, false, true); });
-    on(dom.fsWhite, 'click', () => { const d = getActiveDisplay(); d.white = !d.white; if (d.white) d.black = false; onDisplayChanged(d, false, true); });
+    on(dom.fsZoomOut, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, d.zoom - 0.25, undefined, undefined, dom.fsWrap, dom.fsBaseCanvas, dom.fsOverlayCanvas, fsRect, fsOrig, true); });
+    on(dom.fsZoomReset, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, 1, undefined, undefined, dom.fsWrap, dom.fsBaseCanvas, dom.fsOverlayCanvas, fsRect, fsOrig, true); });
+    on(dom.fsZoomIn, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, d.zoom + 0.25, undefined, undefined, dom.fsWrap, dom.fsBaseCanvas, dom.fsOverlayCanvas, fsRect, fsOrig, true); });
+    on(dom.fsLock, 'click', () => { const d = getActiveDisplay(); d.locked = !d.locked; onDisplayChanged(d, { reRender: false, pushRemote: true }); });
+    on(dom.fsBlack, 'click', () => { const d = getActiveDisplay(); d.black = !d.black; if (d.black) d.white = false; onDisplayChanged(d, { reRender: false, pushRemote: true }); });
+    on(dom.fsWhite, 'click', () => { const d = getActiveDisplay(); d.white = !d.white; if (d.white) d.black = false; onDisplayChanged(d, { reRender: false, pushRemote: true }); });
 
     on(dom.btnAddDisplay, 'click', () => {
       const nextChar = String.fromCharCode(65 + state.displays.length);
@@ -2518,10 +2452,7 @@
       } else {
         state.timer.running = true;
         dom.btnTimerToggle.textContent = 'พัก';
-        state.timer.iv = setInterval(() => {
-          state.timer.sec++;
-          dom.timerText.textContent = formatTimer(state.timer.sec);
-        }, 1000);
+        state.timer.iv = setInterval(() => { state.timer.sec++; dom.timerText.textContent = formatTimer(state.timer.sec); }, 1000);
       }
     });
     on(dom.btnTimerReset, 'click', () => {
@@ -2546,25 +2477,50 @@
       }
       if (e.code === 'ArrowRight' || e.code === 'Space' || e.code === 'PageDown') { e.preventDefault(); stepDisplay(d, 1); }
       else if (e.code === 'ArrowLeft' || e.code === 'PageUp') { e.preventDefault(); stepDisplay(d, -1); }
-      else if (e.code === 'KeyL') { d.locked = !d.locked; onDisplayChanged(d, false, true); }
-      else if (e.code === 'KeyB') { d.black = !d.black; if (d.black) d.white = false; onDisplayChanged(d, false, true); }
-      else if (e.code === 'KeyW') { d.white = !d.white; if (d.white) d.black = false; onDisplayChanged(d, false, true); }
+      else if (e.code === 'KeyL') { d.locked = !d.locked; onDisplayChanged(d, { reRender: false, pushRemote: true }); }
+      else if (e.code === 'KeyB') { d.black = !d.black; if (d.black) d.white = false; onDisplayChanged(d, { reRender: false, pushRemote: true }); }
+      else if (e.code === 'KeyW') { d.white = !d.white; if (d.white) d.black = false; onDisplayChanged(d, { reRender: false, pushRemote: true }); }
       else if (e.code === 'KeyP') { state.tool = state.tool === 'laser' ? 'none' : 'laser'; updateStageHeaderAndButtons(d); }
       else if (e.code === 'KeyC') { dom.btnClearDraw.click(); }
       else if (e.code === 'KeyG') { openSlideSorter(); }
-      else if (e.code === 'Equal' || e.code === 'NumpadAdd') { setZoomAt(d, d.zoom + 0.25, undefined, undefined, dom.stageWrap, stageRect, stageOrig, true); }
-      else if (e.code === 'Minus' || e.code === 'NumpadSubtract') { setZoomAt(d, d.zoom - 0.25, undefined, undefined, dom.stageWrap, stageRect, stageOrig, true); }
-      else if (e.code === 'Digit0' || e.code === 'Numpad0') { setZoomAt(d, 1, undefined, undefined, dom.stageWrap, stageRect, stageOrig, true); }
+      else if (e.code === 'Equal' || e.code === 'NumpadAdd') { setZoomAt(d, d.zoom + 0.25, undefined, undefined, dom.stageWrap, dom.baseCanvas, dom.overlayCanvas, stageRect, stageOrig, true); }
+      else if (e.code === 'Minus' || e.code === 'NumpadSubtract') { setZoomAt(d, d.zoom - 0.25, undefined, undefined, dom.stageWrap, dom.baseCanvas, dom.overlayCanvas, stageRect, stageOrig, true); }
+      else if (e.code === 'Digit0' || e.code === 'Numpad0') { setZoomAt(d, 1, undefined, undefined, dom.stageWrap, dom.baseCanvas, dom.overlayCanvas, stageRect, stageOrig, true); }
     });
 
     bindStagePointers(dom.stageWrap, dom.overlayCanvas, dom.baseCanvas, () => stageRect, () => stageOrig, false);
     bindStagePointers(dom.fsWrap, dom.fsOverlayCanvas, dom.fsBaseCanvas, () => fsRect, () => fsOrig, true);
 
+    // Debounced, size-guarded ResizeObserver (prevents infinite resize loops)
     if ('ResizeObserver' in window) {
-      new ResizeObserver(() => { if (!state.remoteActive) renderMainStage(); }).observe(dom.stageWrap);
-      new ResizeObserver(() => { if (!state.remoteActive && !dom.fsModal.classList.contains('hidden')) renderFullscreenStage(); }).observe(dom.fsWrap);
+      new ResizeObserver(() => {
+        if (state.remoteActive) return;
+        const sz = safeBoxSize(dom.stageWrap);
+        if (Math.abs(sz.w - lastStageSize.w) < 2 && Math.abs(sz.h - lastStageSize.h) < 2) return;
+        clearTimeout(stageResizeTimer);
+        stageResizeTimer = setTimeout(renderMainStage, 150);
+      }).observe(dom.stageWrap);
+
+      new ResizeObserver(() => {
+        if (state.remoteActive || dom.fsModal.classList.contains('hidden')) return;
+        const sz = safeBoxSize(dom.fsWrap);
+        if (Math.abs(sz.w - lastFsSize.w) < 2 && Math.abs(sz.h - lastFsSize.h) < 2) return;
+        clearTimeout(fsResizeTimer);
+        fsResizeTimer = setTimeout(renderFullscreenStage, 150);
+      }).observe(dom.fsWrap);
+    } else {
+      on(window, 'resize', () => {
+        if (state.remoteActive) return;
+        clearTimeout(stageResizeTimer);
+        stageResizeTimer = setTimeout(renderMainStage, 150);
+      });
     }
-    on(window, 'resize', () => { if (!state.remoteActive) renderMainStage(); });
+
+    on(window, 'resize', () => {
+      if (state.remoteActive) {
+        for (const id of splitPaneEls.keys()) applyPaneTransform(id);
+      }
+    });
   }
 
   // ================= INIT =================
