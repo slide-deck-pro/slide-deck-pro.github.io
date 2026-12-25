@@ -100,6 +100,7 @@
     rmPreviewEmpty: $('rmPreviewEmpty'),
     rmBadge: $('rmBadge'),
     rmPanHint: $('rmPanHint'),
+    rmPreviewLaserDot: $('rmPreviewLaserDot'),
     rmZoomOut: $('rmZoomOut'),
     rmZoomReset: $('rmZoomReset'),
     rmZoomIn: $('rmZoomIn'),
@@ -109,6 +110,8 @@
     rmNoteDot: $('rmNoteDot'),
     rmPadPanel: $('rmPadPanel'),
     rmTouchpad: $('rmTouchpad'),
+    rmPadImg: $('rmPadImg'),
+    rmPadLabel: $('rmPadLabel'),
     rmLaserDot: $('rmLaserDot'),
     rmNotePanel: $('rmNotePanel'),
     rmNoteText: $('rmNoteText'),
@@ -2414,8 +2417,31 @@
         user-select: none !important;
         -webkit-user-select: none !important;
       }
-      body.mode-remote #rmLaserDot {
+      body.mode-remote #rmPadImg:not(.hidden) {
+        position: absolute !important;
+        top: 0 !important;
+        right: 0 !important;
+        bottom: 0 !important;
+        left: 0 !important;
+        z-index: 1 !important;
+        display: block !important;
+        width: 100% !important;
+        height: 100% !important;
+        max-width: 100% !important;
+        max-height: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        object-fit: contain !important;
+        object-position: center center !important;
+        transform-origin: center center !important;
         pointer-events: none !important;
+        -webkit-backface-visibility: hidden !important;
+        backface-visibility: hidden !important;
+      }
+      body.mode-remote #rmLaserDot,
+      body.mode-remote #rmPreviewLaserDot {
+        pointer-events: none !important;
+        z-index: 3 !important;
       }
       body.mode-remote #rmNotePanel:not(.hidden) {
         flex: 0 0 auto !important;
@@ -2872,10 +2898,25 @@
       }
       dom.rmPreviewImg.classList.remove('hidden');
       dom.rmPreviewEmpty.classList.add('hidden');
+      if (dom.rmPadImg) {
+        if (dom.rmPadImg.dataset.srcKey !== nextSrcKey) {
+          dom.rmPadImg.dataset.srcKey = nextSrcKey;
+          dom.rmPadImg.onload = () => applyRemotePreviewTransform();
+          dom.rmPadImg.src = ps.dataUrl;
+        }
+        dom.rmPadImg.classList.remove('hidden');
+        dom.rmTouchpad?.classList.add('has-preview');
+      }
     } else if (ps.total === 0) {
       dom.rmPreviewImg.dataset.srcKey = '';
       dom.rmPreviewImg.classList.add('hidden');
       dom.rmPreviewEmpty.classList.remove('hidden');
+      if (dom.rmPadImg) {
+        dom.rmPadImg.dataset.srcKey = '';
+        dom.rmPadImg.classList.add('hidden');
+        dom.rmPadImg.removeAttribute('src');
+        dom.rmTouchpad?.classList.remove('has-preview');
+      }
     }
     applyRemotePreviewTransform();
   }
@@ -3192,28 +3233,40 @@
     const img = dom.rmPreviewImg;
     if (!img || !dom.rmPreviewWrap) return;
 
+    const applyImgTransform = (wrapEl, imgEl) => {
+      if (!wrapEl || !imgEl) return;
+      if (!Number.isFinite(rc.zoom) || rc.zoom <= 1.005) {
+        imgEl.style.transform = '';
+        return;
+      }
+      const box = wrapEl.getBoundingClientRect();
+      if (!box.width || !box.height) return;
+      const natW = imgEl.naturalWidth || 16;
+      const natH = imgEl.naturalHeight || 9;
+      const fitScale = Math.min(box.width / natW, box.height / natH);
+      const fitW = natW * fitScale;
+      const fitH = natH * fitScale;
+      const tx = rc.panX * fitW;
+      const ty = rc.panY * fitH;
+      imgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${rc.zoom})`;
+    };
+
     if (!Number.isFinite(rc.zoom) || rc.zoom <= 1.005) {
       rc.zoom = 1;
       rc.panX = 0;
       rc.panY = 0;
       img.style.transform = '';
+      if (dom.rmPadImg) dom.rmPadImg.style.transform = '';
       dom.rmZoomReset.textContent = '100%';
       dom.rmPanHint.classList.add('hidden');
       return;
     }
 
-    const box = dom.rmPreviewWrap.getBoundingClientRect();
-    const natW = img.naturalWidth || 16;
-    const natH = img.naturalHeight || 9;
-    const fitScale = Math.min(box.width / natW, box.height / natH);
-    const fitW = natW * fitScale;
-    const fitH = natH * fitScale;
     const maxPan = Math.max(0, (rc.zoom - 1) / 2);
     rc.panX = clamp(rc.panX || 0, -maxPan, maxPan);
     rc.panY = clamp(rc.panY || 0, -maxPan, maxPan);
-    const tx = rc.panX * fitW;
-    const ty = rc.panY * fitH;
-    img.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${rc.zoom})`;
+    applyImgTransform(dom.rmPreviewWrap, img);
+    applyImgTransform(dom.rmTouchpad, dom.rmPadImg);
     dom.rmZoomReset.textContent = `${Math.round(rc.zoom * 100)}%`;
     dom.rmPanHint.classList.toggle('hidden', rc.zoom <= 1.01);
   }
@@ -3470,11 +3523,51 @@
     const handlePad = (e) => {
       const box = dom.rmTouchpad.getBoundingClientRect();
       if (box.width < 1 || box.height < 1) return;
-      const x = clamp((e.clientX - box.left) / box.width, 0, 1);
-      const y = clamp((e.clientY - box.top) / box.height, 0, 1);
-      dom.rmLaserDot.style.left = `${x * 100}%`;
-      dom.rmLaserDot.style.top = `${y * 100}%`;
+      const rc = state.remoteClient;
+      let x;
+      let y;
+      const hasPadImg = !!(dom.rmPadImg && !dom.rmPadImg.classList.contains('hidden') && dom.rmPadImg.naturalWidth > 0);
+      if (hasPadImg) {
+        const rect = computeRect(
+          box.width,
+          box.height,
+          dom.rmPadImg.naturalWidth,
+          dom.rmPadImg.naturalHeight,
+          rc.zoom || 1,
+          rc.panX || 0,
+          rc.panY || 0
+        );
+        x = clamp((e.clientX - box.left - rect.left) / Math.max(1, rect.drawW), 0, 1);
+        y = clamp((e.clientY - box.top - rect.top) / Math.max(1, rect.drawH), 0, 1);
+        dom.rmLaserDot.style.left = `${rect.left + x * rect.drawW}px`;
+        dom.rmLaserDot.style.top = `${rect.top + y * rect.drawH}px`;
+      } else {
+        x = clamp((e.clientX - box.left) / box.width, 0, 1);
+        y = clamp((e.clientY - box.top) / box.height, 0, 1);
+        dom.rmLaserDot.style.left = `${x * 100}%`;
+        dom.rmLaserDot.style.top = `${y * 100}%`;
+      }
+      dom.rmTouchpad.classList.add('is-pointing');
       dom.rmLaserDot.classList.remove('hidden');
+
+      if (dom.rmPreviewLaserDot && dom.rmPreviewImg && !dom.rmPreviewImg.classList.contains('hidden') && dom.rmPreviewImg.naturalWidth > 0) {
+        const pBox = dom.rmPreviewWrap.getBoundingClientRect();
+        if (pBox.width >= 1 && pBox.height >= 1) {
+          const pRect = computeRect(
+            pBox.width,
+            pBox.height,
+            dom.rmPreviewImg.naturalWidth,
+            dom.rmPreviewImg.naturalHeight,
+            rc.zoom || 1,
+            rc.panX || 0,
+            rc.panY || 0
+          );
+          dom.rmPreviewLaserDot.style.left = `${pRect.left + x * pRect.drawW}px`;
+          dom.rmPreviewLaserDot.style.top = `${pRect.top + y * pRect.drawH}px`;
+          dom.rmPreviewLaserDot.classList.remove('hidden');
+        }
+      }
+
       const now = Date.now();
       if (now - lastPadTs > 28) {
         lastPadTs = now;
@@ -3493,7 +3586,9 @@
     const endPad = () => {
       if (!padActive) return;
       padActive = false;
+      dom.rmTouchpad.classList.remove('is-pointing');
       dom.rmLaserDot.classList.add('hidden');
+      dom.rmPreviewLaserDot?.classList.add('hidden');
       sendRemote({ type: 'LASER', active: false });
     };
     dom.rmTouchpad.addEventListener('pointerup', endPad);

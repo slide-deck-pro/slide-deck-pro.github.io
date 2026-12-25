@@ -249,6 +249,7 @@
         <div id="rmPreviewEmpty" class="rm-preview-empty">รอภาพสไลด์จากคอมพิวเตอร์...</div>
         <div id="rmBadge" class="rm-badge hidden">ปักหมุดค้าง</div>
         <div id="rmPanHint" class="rm-pan-hint hidden">ลากเพื่อเลื่อนภาพ · ถ่าง 2 นิ้วซูม</div>
+        <div id="rmPreviewLaserDot" class="rm-laser-dot hidden"></div>
       </div>
       <div class="rm-zoom-bar">
         <button id="rmZoomOut" class="btn btn-xs" type="button">−</button>
@@ -265,7 +266,8 @@
       </div>
       <div id="rmPadPanel" class="rm-panel">
         <div id="rmTouchpad" class="rm-touchpad">
-          <div class="rm-pad-label">แตะหรือลากเพื่อชี้เลเซอร์บนจอ</div>
+          <img id="rmPadImg" class="rm-pad-img hidden" alt="พรีวิวพื้นที่ชี้เลเซอร์" draggable="false" />
+          <div id="rmPadLabel" class="rm-pad-label">แตะหรือลากเพื่อชี้เลเซอร์บนจอ</div>
           <div id="rmLaserDot" class="rm-laser-dot hidden"></div>
         </div>
       </div>
