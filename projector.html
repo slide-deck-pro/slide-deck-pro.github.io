@@ -4,7 +4,13 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SlideDeck Pro — Projector</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <style>
+    html,body{margin:0;padding:0;width:100%;height:100%;background:#000;color:#f4f4f5;overflow:hidden}
+    .hidden{display:none!important}
+    .proj-shell{position:relative;width:100%;height:100dvh;overflow:hidden}
+    .stage-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+  </style>
+  <link rel="stylesheet" href="./styles.css?v=202604" />
   <script defer src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
 </head>
 <body>
@@ -44,6 +50,7 @@
       const DB_NAME = 'SlideDeckProDB';
       const DB_STORE = 'decks';
       const CHANNEL_NAME = 'slidedeck_pro_v1';
+      const MAX_PDF_VP_DIM = 4096;
 
       const displayId = new URLSearchParams(window.location.search).get('display') || 'A';
       document.title = `SlideDeck Pro — จอ ${displayId}`;
@@ -68,28 +75,19 @@
       const bc = ('BroadcastChannel' in window) ? new BroadcastChannel(CHANNEL_NAME) : null;
       const docCache = new Map();
       const pendingBufferResolvers = new Map();
+      const scratchCanvas = document.createElement('canvas');
 
       let curState = {
-        id: displayId,
-        deckId: null,
-        page: 1,
-        total: 0,
-        zoom: 1,
-        panX: 0,
-        panY: 0,
-        locked: false,
-        black: false,
-        white: false,
-        strokes: [],
-        laser: null
+        id: displayId, deckId: null, page: 1, total: 0, zoom: 1, panX: 0, panY: 0,
+        locked: false, black: false, white: false, strokes: [], laser: null
       };
 
       let curRect = null;
-      let curOrig = { w: 1920, h: 1080 };
       let renderTask = null;
       let renderGen = 0;
       let hudTimer = null;
       let wheelTimer = null;
+      let resizeTimer = null;
 
       const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 
@@ -178,14 +176,14 @@
 
       function computeEffDpr(w, h) {
         const dpr = window.devicePixelRatio || 1;
-        const target = dpr < 1.5 ? 2 : Math.min(dpr, 2.5);
+        const target = Math.min(Math.max(dpr, 1.5), 2);
         const cap = Math.min(3840 / Math.max(1, w), 2160 / Math.max(1, h));
         return Math.max(1, Math.min(target, cap));
       }
 
       function drawOverlay() {
-        const w = Math.max(1, wrap.clientWidth);
-        const h = Math.max(1, wrap.clientHeight);
+        const w = Math.max(1, Math.min(wrap.clientWidth, window.innerWidth));
+        const h = Math.max(1, Math.min(wrap.clientHeight, window.innerHeight));
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         const ow = Math.round(w * dpr);
         const oh = Math.round(h * dpr);
@@ -264,24 +262,31 @@
         const doc = await getPdfDoc(curState.deckId);
         if (!doc || myGen !== renderGen) return;
 
-        const w = Math.max(1, wrap.clientWidth);
-        const h = Math.max(1, wrap.clientHeight);
-        const tmp = document.createElement('canvas');
+        const w = Math.max(1, Math.min(wrap.clientWidth, window.innerWidth));
+        const h = Math.max(1, Math.min(wrap.clientHeight, window.innerHeight));
         try {
           const page = await doc.getPage(clamp(curState.page || 1, 1, doc.numPages));
           if (myGen !== renderGen) return;
 
           const baseVp = page.getViewport({ scale: 1 });
-          curOrig = { w: baseVp.width, h: baseVp.height };
           const rect = computeRect(w, h, baseVp.width, baseVp.height, curState.zoom || 1, curState.panX || 0, curState.panY || 0);
           const effDpr = computeEffDpr(w, h);
           const bw = Math.max(1, Math.round(w * effDpr));
           const bh = Math.max(1, Math.round(h * effDpr));
-          const vp = page.getViewport({ scale: rect.fitScale * (curState.zoom || 1) * effDpr });
 
-          tmp.width = bw;
-          tmp.height = bh;
-          const tctx = tmp.getContext('2d', { alpha: false });
+          const rawScale = rect.fitScale * (curState.zoom || 1) * effDpr;
+          const maxDim = Math.max(baseVp.width * rawScale, baseVp.height * rawScale);
+          const safeScale = maxDim > MAX_PDF_VP_DIM ? rawScale * (MAX_PDF_VP_DIM / maxDim) : rawScale;
+          const ratio = safeScale / rawScale;
+          const invRatio = ratio < 0.999 ? (1 / ratio) : 1;
+          const vp = page.getViewport({ scale: safeScale });
+
+          if (scratchCanvas.width !== bw || scratchCanvas.height !== bh) {
+            scratchCanvas.width = bw;
+            scratchCanvas.height = bh;
+          }
+          const tctx = scratchCanvas.getContext('2d', { alpha: false });
+          tctx.setTransform(1, 0, 0, 1, 0, 0);
           tctx.fillStyle = '#000000';
           tctx.fillRect(0, 0, bw, bh);
 
@@ -296,7 +301,7 @@
           tctx.beginPath();
           tctx.rect(rx, ry, rw, rh);
           tctx.clip();
-          const task = page.render({ canvasContext: tctx, viewport: vp, transform: [1, 0, 0, 1, rx, ry] });
+          const task = page.render({ canvasContext: tctx, viewport: vp, transform: [invRatio, 0, 0, invRatio, rx, ry] });
           renderTask = task;
           await task.promise;
           tctx.restore();
@@ -308,7 +313,7 @@
             }
             const bctx = baseCanvas.getContext('2d', { alpha: false });
             bctx.imageSmoothingEnabled = false;
-            bctx.drawImage(tmp, 0, 0);
+            bctx.drawImage(scratchCanvas, 0, 0);
             baseCanvas.style.transform = '';
             overlayCanvas.style.transform = '';
             curRect = rect;
@@ -317,8 +322,6 @@
         } catch (err) {
           if (err && err.name !== 'RenderingCancelledException') console.error(err);
         } finally {
-          tmp.width = 0;
-          tmp.height = 0;
           if (myGen === renderGen) renderTask = null;
         }
       }
@@ -357,7 +360,7 @@
         clearTimeout(wheelTimer);
         wheelTimer = setTimeout(() => {
           sendAction('SET_ZOOM', { deckId: curState.deckId, page: curState.page, zoom: nextZoom, panX: nextZoom <= 1.005 ? 0 : curState.panX, panY: nextZoom <= 1.005 ? 0 : curState.panY });
-        }, 40);
+        }, 140);
       }, { passive: false });
 
       let panStart = null;
@@ -425,7 +428,10 @@
         window.addEventListener('beforeunload', () => bc.postMessage({ type: 'PROJECTOR_CLOSED', displayId }));
       }
 
-      window.addEventListener('resize', renderSlide);
+      window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(renderSlide, 150);
+      });
       showHud();
     })();
   </script>
