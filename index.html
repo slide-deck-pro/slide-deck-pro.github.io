@@ -5,11 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#09090b" />
   <title>SlideDeck Pro — Presenter Studio</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <!-- Critical fallback guard: prevents layout collapse / canvas loop even if CSS is cached -->
+  <style>
+    html,body{margin:0;padding:0;width:100%;height:100%;background:#09090b;color:#f4f4f5;overflow:hidden}
+    .hidden{display:none!important}
+    .stage-wrap,.fs-stage{position:relative;overflow:hidden}
+    .stage-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+  </style>
+  <link rel="stylesheet" href="./styles.css?v=202604" />
   <script defer src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
-  <script defer src="./app.js"></script>
+  <script defer src="./app.js?v=202604"></script>
 </head>
 <body>
   <!-- ================= DESKTOP STUDIO ================= -->
