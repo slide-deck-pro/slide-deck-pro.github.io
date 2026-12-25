@@ -684,6 +684,10 @@ button > * {
   touch-action: none;
 }
 
+.fs-stage.can-pan { cursor: grab; }
+.fs-stage.panning { cursor: grabbing; }
+.fs-stage.tool-laser { cursor: none; }
+
 .screen-veil { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
 .screen-veil.veil-black { background: #000000; }
 .screen-veil.veil-white { background: #ffffff; }

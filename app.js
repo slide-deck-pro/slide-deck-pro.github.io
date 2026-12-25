@@ -376,8 +376,9 @@
   }
 
   async function dbPutDeck(rec) {
+    let db = null;
     try {
-      const db = await openDb();
+      db = await openDb();
       await new Promise((resolve, reject) => {
         const tx = db.transaction(DB_STORE, 'readwrite');
         tx.objectStore(DB_STORE).put(rec);
@@ -386,20 +387,25 @@
       });
     } catch (_) {
       memBuffers.set(rec.id, rec.buffer.slice(0));
+    } finally {
+      if (db) { try { db.close(); } catch (_) {} }
     }
   }
 
   async function dbDeleteDeck(deckId) {
     memBuffers.delete(deckId);
+    let db = null;
     try {
-      const db = await openDb();
+      db = await openDb();
       await new Promise((resolve) => {
         const tx = db.transaction(DB_STORE, 'readwrite');
         tx.objectStore(DB_STORE).delete(deckId);
         tx.oncomplete = resolve;
         tx.onerror = resolve;
       });
-    } catch (_) {}
+    } catch (_) {} finally {
+      if (db) { try { db.close(); } catch (_) {} }
+    }
   }
 
   // ================= BROADCAST SYNC =================
@@ -602,6 +608,8 @@
 
   async function renderPdfToCanvas({ doc, deckId, pageNum, canvas, overlayCanvas, scratchCanvas, wrap, zoom, panX, panY, surround, isFullscreen, genRef, taskRef, setRect, setOrig, drawOverlayFn, onDone }) {
     if (!doc || !wrap) {
+      genRef.next();
+      taskRef.cancel();
       const ctx = canvas.getContext('2d');
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       canvas.style.transform = '';
@@ -780,7 +788,11 @@
       const cur = getActiveDisplay();
       if (!cur || cur.deckId !== targetDeckId || cur.page !== targetPage) return;
       if (isHighPriorityBusy()) {
-        nextPreviewTimer = setTimeout(() => renderNextPreview(cur, doc), 320);
+        nextPreviewTimer = setTimeout(() => {
+          const latest = getActiveDisplay();
+          if (!latest || latest.deckId !== targetDeckId || latest.page !== targetPage) return;
+          renderNextPreview(latest, doc);
+        }, 320);
         return;
       }
       renderNextPreview(cur, doc);
@@ -805,6 +817,8 @@
     dom.stageWrap.classList.toggle('can-pan', state.tool === 'none' && d.zoom > 1.001);
     dom.stageWrap.classList.toggle('tool-pen', state.tool === 'pen');
     dom.stageWrap.classList.toggle('tool-laser', state.tool === 'laser');
+    dom.fsWrap.classList.toggle('can-pan', state.tool !== 'laser' && d.zoom > 1.001);
+    dom.fsWrap.classList.toggle('tool-laser', state.tool === 'laser');
     dom.noteInput.value = deck ? (state.notes[strokeKey(d)] || '') : '';
   }
 
@@ -889,7 +903,10 @@
         set: (t) => { fsTask = t; },
         clear: () => { fsTask = null; }
       },
-      setRect: (r) => { fsRect = r; },
+      setRect: (r) => {
+        fsRect = r;
+        if (r) { d.panX = r.panX; d.panY = r.panY; }
+      },
       setOrig: (o) => { fsOrig = o; },
       drawOverlayFn: () => drawOverlayLayer(dom.fsOverlayCanvas, dom.fsWrap, fsRect, d),
       onDone: handleHostRenderedForRemote
@@ -1441,6 +1458,7 @@
     };
     wrapEl.addEventListener('pointerup', finishPointer);
     wrapEl.addEventListener('pointercancel', finishPointer);
+    wrapEl.addEventListener('lostpointercapture', finishPointer);
     wrapEl.addEventListener('pointerleave', () => {
       if (state.tool === 'laser') {
         const d = getActiveDisplay();
@@ -1563,9 +1581,18 @@
             : 'พร้อมรับการเชื่อมต่อจากมือถือ';
         });
       });
+      peer.on('disconnected', () => {
+        if (!peer.destroyed) { try { peer.reconnect(); } catch (_) {} }
+      });
       peer.on('error', (err) => {
         dom.peerStatusText.textContent = `เชื่อมต่อไม่ได้: ${err.type || 'error'}`;
         dom.peerStatusText.classList.remove('ok');
+        if (err && err.type === 'unavailable-id') {
+          try { peer.destroy(); } catch (_) {}
+          if (state.peerHost === peer) state.peerHost = null;
+          state.roomCode = genRoomCode();
+          renderQrCode();
+        }
       });
     } catch (_) {
       dom.peerStatusText.textContent = 'โหลด PeerJS ไม่สำเร็จ';
@@ -1698,7 +1725,9 @@
   }
 
   function queueRemoteRender(displayId, seq, targetConn = null) {
-    remoteRenderQueue.set(displayId, { displayId, seq, targetConn });
+    const existing = remoteRenderQueue.get(displayId);
+    const mergedConn = (existing && existing.targetConn !== targetConn) ? null : targetConn;
+    remoteRenderQueue.set(displayId, { displayId, seq, targetConn: mergedConn });
     cancelStaleOrPrefetchRemoteTask(displayId);
     if (!remoteRenderBusy) pumpRemoteRender();
   }
@@ -1859,7 +1888,11 @@
           onDisplayChanged(d, { reRender: true, pushRemote: false, slideListChanged: false });
           break;
         case 'LASER':
-          state.laser[d.id] = cmd.active ? { active: true, x: cmd.x, y: cmd.y } : null;
+          if (cmd.active && Number.isFinite(cmd.x) && Number.isFinite(cmd.y)) {
+            state.laser[d.id] = { active: true, x: clamp(cmd.x, 0, 1), y: clamp(cmd.y, 0, 1) };
+          } else {
+            state.laser[d.id] = null;
+          }
           syncLaserToProjector(d.id);
           if (d.id === state.activeDisplayId && !state.remoteActive) {
             if (!dom.fsModal.classList.contains('hidden')) drawOverlayLayer(dom.fsOverlayCanvas, dom.fsWrap, fsRect, d);
@@ -2089,12 +2122,18 @@
       let paneLaserActive = false;
       let lastLaserTs = 0;
       const emitPaneLaser = (e) => {
-        const { box, fitW, fitH, offsetX, offsetY } = getFittedImageRect(refs.preview, refs.img);
+        const ps = ensurePaneState(id);
+        if (ps.total === 0 || refs.img.classList.contains('hidden')) return;
+        const { box, fitW, fitH } = getFittedImageRect(refs.preview, refs.img);
         if (fitW < 1 || fitH < 1) return;
-        const lx = clamp((e.clientX - box.left - offsetX) / fitW, 0, 1);
-        const ly = clamp((e.clientY - box.top - offsetY) / fitH, 0, 1);
-        refs.laserDot.style.left = `${offsetX + lx * fitW}px`;
-        refs.laserDot.style.top = `${offsetY + ly * fitH}px`;
+        const drawnW = fitW * ps.zoom;
+        const drawnH = fitH * ps.zoom;
+        const drawnLeft = (box.width - drawnW) / 2 + ps.panX * fitW;
+        const drawnTop = (box.height - drawnH) / 2 + ps.panY * fitH;
+        const lx = clamp((e.clientX - box.left - drawnLeft) / drawnW, 0, 1);
+        const ly = clamp((e.clientY - box.top - drawnTop) / drawnH, 0, 1);
+        refs.laserDot.style.left = `${drawnLeft + lx * drawnW}px`;
+        refs.laserDot.style.top = `${drawnTop + ly * drawnH}px`;
         refs.laserDot.classList.remove('hidden');
         const now = Date.now();
         if (now - lastLaserTs > 30) { lastLaserTs = now; sendRemote({ type: 'LASER', active: true, x: lx, y: ly, target: id }); }
@@ -2128,7 +2167,12 @@
         }
         if (e.touches.length === 1) {
           const now = Date.now();
-          if (now - lastTap < 270) { sendPaneZoom(ps.zoom > 1.05 ? 1 : 2); lastTap = 0; return; }
+          if (now - lastTap < 270) {
+            panStart = null; swipeStart = null;
+            sendPaneZoom(ps.zoom > 1.05 ? 1 : 2);
+            lastTap = 0;
+            return;
+          }
           lastTap = now;
           const t = e.touches[0];
           if (ps.zoom > 1.01) {
@@ -2181,6 +2225,11 @@
           }
           swipeStart = null;
         }
+      }, { passive: true });
+      refs.preview.addEventListener('touchcancel', () => {
+        pinchStart = null;
+        panStart = null;
+        swipeStart = null;
       }, { passive: true });
 
       dom.rmSplitView.appendChild(pane);
@@ -2315,7 +2364,11 @@
         conn.on('close', () => { clearAllRemoteRetries(); dom.rmRoomStatus.textContent = 'การเชื่อมต่อหลุด'; dom.rmRoomStatus.classList.remove('ok'); });
         conn.on('error', () => { dom.rmRoomStatus.textContent = 'ส่งข้อมูลขัดข้อง'; dom.rmRoomStatus.classList.remove('ok'); });
       });
-      peer.on('error', () => { dom.rmJoinError.textContent = 'เชื่อมต่อห้องไม่ได้ — ตรวจสอบรหัสห้องและอินเทอร์เน็ต'; dom.rmRoomStatus.textContent = 'เชื่อมต่อไม่สำเร็จ'; });
+      peer.on('error', () => {
+        dom.rmJoinError.textContent = 'เชื่อมต่อห้องไม่ได้ — ตรวจสอบรหัสห้องและอินเทอร์เน็ต';
+        dom.rmRoomStatus.textContent = 'เชื่อมต่อไม่สำเร็จ';
+        dom.rmRoomStatus.classList.remove('ok');
+      });
     } catch (_) {
       dom.rmJoinError.textContent = 'โหลดระบบเชื่อมต่อไม่สำเร็จ';
     }
@@ -2333,6 +2386,10 @@
     on(dom.rmAllLock, 'click', () => { buzz(); sendRemote({ type: 'LOCK', target: 'ALL' }); });
     on(dom.rmBackToHost, 'click', () => {
       clearAllRemoteRetries();
+      if (state.remoteClient.conn) { try { state.remoteClient.conn.close(); } catch (_) {} state.remoteClient.conn = null; }
+      if (state.remoteClient.peer) { try { state.remoteClient.peer.destroy(); } catch (_) {} state.remoteClient.peer = null; }
+      dom.rmRoomStatus.textContent = 'ยังไม่เชื่อมต่อ';
+      dom.rmRoomStatus.classList.remove('ok');
       state.remoteActive = false;
       dom.remoteApp.classList.add('hidden');
       dom.desktopApp.classList.remove('hidden');
@@ -2371,6 +2428,7 @@
     on(dom.btnApplyUrl, 'click', () => {
       const val = dom.customBaseUrl.value.trim();
       if (val) localStorage.setItem(BASE_URL_KEY, val);
+      else localStorage.removeItem(BASE_URL_KEY);
       renderQrCode();
       showToast('อัปเดตลิงก์ QR Code แล้ว');
     });
@@ -2384,27 +2442,49 @@
     });
     on(dom.btnEnterRemote, 'click', () => enterRemoteMode(''));
 
+    const redrawActiveOverlay = (d) => {
+      if (!dom.fsModal.classList.contains('hidden')) drawOverlayLayer(dom.fsOverlayCanvas, dom.fsWrap, fsRect, d);
+      else drawOverlayLayer(dom.overlayCanvas, dom.stageWrap, stageRect, d);
+    };
+    const clearLaserIfOff = (d) => {
+      if (state.tool !== 'laser' && state.laser[d.id]) {
+        state.laser[d.id] = null;
+        redrawActiveOverlay(d);
+        syncLaserToProjector(d.id);
+      }
+    };
+
     on(dom.btnPrev, 'click', () => stepDisplay(getActiveDisplay(), -1));
     on(dom.btnNext, 'click', () => stepDisplay(getActiveDisplay(), 1));
     on(dom.btnZoomOut, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, d.zoom - 0.25, undefined, undefined, dom.stageWrap, dom.baseCanvas, dom.overlayCanvas, stageRect, stageOrig, true); });
     on(dom.btnZoomReset, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, 1, undefined, undefined, dom.stageWrap, dom.baseCanvas, dom.overlayCanvas, stageRect, stageOrig, true); });
     on(dom.btnZoomIn, 'click', () => { const d = getActiveDisplay(); setZoomAt(d, d.zoom + 0.25, undefined, undefined, dom.stageWrap, dom.baseCanvas, dom.overlayCanvas, stageRect, stageOrig, true); });
 
-    on(dom.btnLaser, 'click', () => { state.tool = state.tool === 'laser' ? 'none' : 'laser'; updateStageHeaderAndButtons(getActiveDisplay()); });
-    on(dom.btnPen, 'click', () => { state.tool = state.tool === 'pen' ? 'none' : 'pen'; updateStageHeaderAndButtons(getActiveDisplay()); });
+    on(dom.btnLaser, 'click', () => {
+      const d = getActiveDisplay();
+      state.tool = state.tool === 'laser' ? 'none' : 'laser';
+      clearLaserIfOff(d);
+      updateStageHeaderAndButtons(d);
+    });
+    on(dom.btnPen, 'click', () => {
+      const d = getActiveDisplay();
+      state.tool = state.tool === 'pen' ? 'none' : 'pen';
+      clearLaserIfOff(d);
+      updateStageHeaderAndButtons(d);
+    });
     on(dom.btnUndo, 'click', () => {
       const d = getActiveDisplay();
       const key = strokeKey(d);
       if (state.strokes[key]?.length) {
         state.strokes[key].pop();
-        drawOverlayLayer(dom.overlayCanvas, dom.stageWrap, stageRect, d);
+        redrawActiveOverlay(d);
         syncProjector(d);
       }
     });
     on(dom.btnClearDraw, 'click', () => {
       const d = getActiveDisplay();
       delete state.strokes[strokeKey(d)];
-      drawOverlayLayer(dom.overlayCanvas, dom.stageWrap, stageRect, d);
+      redrawActiveOverlay(d);
       syncProjector(d);
     });
 
@@ -2466,7 +2546,8 @@
     on(window, 'keydown', (e) => {
       if (state.remoteActive || e.target.closest('input, textarea, select')) return;
       const d = getActiveDisplay();
-      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') { e.preventDefault(); dom.btnUndo.click(); return; }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyZ') { e.preventDefault(); dom.btnUndo.click(); return; }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.code === 'Escape') {
         const wasFs = !dom.fsModal.classList.contains('hidden');
         dom.fsModal.classList.add('hidden');
@@ -2475,17 +2556,23 @@
         if (wasFs) renderMainStage();
         return;
       }
+      const inFs = !dom.fsModal.classList.contains('hidden');
+      const zWrap = inFs ? dom.fsWrap : dom.stageWrap;
+      const zBase = inFs ? dom.fsBaseCanvas : dom.baseCanvas;
+      const zOver = inFs ? dom.fsOverlayCanvas : dom.overlayCanvas;
+      const zRect = inFs ? fsRect : stageRect;
+      const zOrig = inFs ? fsOrig : stageOrig;
       if (e.code === 'ArrowRight' || e.code === 'Space' || e.code === 'PageDown') { e.preventDefault(); stepDisplay(d, 1); }
       else if (e.code === 'ArrowLeft' || e.code === 'PageUp') { e.preventDefault(); stepDisplay(d, -1); }
       else if (e.code === 'KeyL') { d.locked = !d.locked; onDisplayChanged(d, { reRender: false, pushRemote: true }); }
       else if (e.code === 'KeyB') { d.black = !d.black; if (d.black) d.white = false; onDisplayChanged(d, { reRender: false, pushRemote: true }); }
       else if (e.code === 'KeyW') { d.white = !d.white; if (d.white) d.black = false; onDisplayChanged(d, { reRender: false, pushRemote: true }); }
-      else if (e.code === 'KeyP') { state.tool = state.tool === 'laser' ? 'none' : 'laser'; updateStageHeaderAndButtons(d); }
+      else if (e.code === 'KeyP') { state.tool = state.tool === 'laser' ? 'none' : 'laser'; clearLaserIfOff(d); updateStageHeaderAndButtons(d); }
       else if (e.code === 'KeyC') { dom.btnClearDraw.click(); }
       else if (e.code === 'KeyG') { openSlideSorter(); }
-      else if (e.code === 'Equal' || e.code === 'NumpadAdd') { setZoomAt(d, d.zoom + 0.25, undefined, undefined, dom.stageWrap, dom.baseCanvas, dom.overlayCanvas, stageRect, stageOrig, true); }
-      else if (e.code === 'Minus' || e.code === 'NumpadSubtract') { setZoomAt(d, d.zoom - 0.25, undefined, undefined, dom.stageWrap, dom.baseCanvas, dom.overlayCanvas, stageRect, stageOrig, true); }
-      else if (e.code === 'Digit0' || e.code === 'Numpad0') { setZoomAt(d, 1, undefined, undefined, dom.stageWrap, dom.baseCanvas, dom.overlayCanvas, stageRect, stageOrig, true); }
+      else if (e.code === 'Equal' || e.code === 'NumpadAdd') { setZoomAt(d, d.zoom + 0.25, undefined, undefined, zWrap, zBase, zOver, zRect, zOrig, true); }
+      else if (e.code === 'Minus' || e.code === 'NumpadSubtract') { setZoomAt(d, d.zoom - 0.25, undefined, undefined, zWrap, zBase, zOver, zRect, zOrig, true); }
+      else if (e.code === 'Digit0' || e.code === 'Numpad0') { setZoomAt(d, 1, undefined, undefined, zWrap, zBase, zOver, zRect, zOrig, true); }
     });
 
     bindStagePointers(dom.stageWrap, dom.overlayCanvas, dom.baseCanvas, () => stageRect, () => stageOrig, false);
