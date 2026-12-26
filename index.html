@@ -12,13 +12,13 @@
     .stage-wrap,.fs-stage{position:relative;overflow:hidden}
     .stage-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
   </style>
-  <link rel="stylesheet" href="./style.css?v=202605" />
+  <link rel="stylesheet" href="./style.css?v=202606" />
   <script defer src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
-  <script defer src="./pptx-engine.js?v=202605"></script>
-  <script defer src="./app.js?v=202605"></script>
+  <script defer src="./pptx-engine.js?v=202606"></script>
+  <script defer src="./app.js?v=202606"></script>
 </head>
 <body>
   <!-- ================= DESKTOP STUDIO ================= -->
@@ -247,13 +247,53 @@
   <!-- ================= MOBILE / TABLET REMOTE (FULLSCREEN + INTEGRATED BOTTOM NOTES) ================= -->
   <div id="remoteApp" class="remote-shell hidden">
     <header class="rm-topbar">
-      <div id="rmRoomStatus" class="status-pill">ยังไม่เชื่อมต่อ</div>
-      <div class="rm-mode-switch" role="tablist" aria-label="โหมดควบคุมรีโมต">
-        <button id="rmModeSplit" class="rm-mode-btn active" type="button">แบ่งจอ A/B</button>
-        <button id="rmModeAll" class="rm-mode-btn" type="button">ทุกจอพร้อมกัน</button>
+      <div class="rm-brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="rm-brand-title">SlideDeck Pro</span>
+        <span class="rm-brand-sub">Remote</span>
       </div>
-      <button id="rmBackToHost" class="btn btn-xs" type="button">หน้าหลัก</button>
+      <div id="rmRoomStatus" class="status-pill">ยังไม่เชื่อมต่อ</div>
+      <button id="rmBackToHost" class="btn btn-xs rm-back-btn" type="button">หน้าหลัก ✕</button>
     </header>
+
+    <!-- Global Action Bar: ทุกจอ / เลเซอร์ | จอดำ / ปักหมุด -->
+    <div class="rm-actionbar" role="toolbar" aria-label="ควบคุมหน้าจอรีโมต">
+      <div class="rm-action-group">
+        <button id="rmModeAllToggle" class="rm-act-btn" type="button" aria-pressed="false" title="สลับโหมดควบคุมทุกจอพร้อมกัน">
+          <svg class="rm-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="4" width="13" height="10" rx="2"></rect>
+            <path d="M9 18h11a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2"></path>
+            <path d="M6 18h1"></path>
+          </svg>
+          <span>ทุกจอ</span>
+        </button>
+        <button id="rmLaserToggle" class="rm-act-btn rm-act-laser" type="button" aria-pressed="false" title="เปิด/ปิดเลเซอร์พอยน์เตอร์">
+          <svg class="rm-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M12 2v3M12 19v3M2 12h3M19 12h3"></path>
+          </svg>
+          <span>เลเซอร์</span>
+        </button>
+      </div>
+      <div class="rm-action-group">
+        <button id="rmActionBlack" class="rm-act-btn rm-act-black" type="button" aria-pressed="false" title="สลับจอดำ">
+          <svg class="rm-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="14" rx="2" fill="currentColor" fill-opacity="0.22"></rect>
+            <path d="M8 20h8"></path>
+          </svg>
+          <span>จอดำ</span>
+          <span id="rmActionBlackScope" class="rm-act-scope">A</span>
+        </button>
+        <button id="rmActionLock" class="rm-act-btn rm-act-lock" type="button" aria-pressed="false" title="ปักหมุดค้างหน้าจอ">
+          <svg class="rm-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="5" y="11" width="14" height="10" rx="2"></rect>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+          </svg>
+          <span>ปักหมุด</span>
+          <span id="rmActionLockScope" class="rm-act-scope">A</span>
+        </button>
+      </div>
+    </div>
 
     <div id="rmJoinBox" class="rm-join-overlay hidden">
       <div class="rm-join-card">
@@ -265,31 +305,35 @@
       </div>
     </div>
 
+    <!-- Display Panes: each row has [Preview Card] + [< ก่อนหน้า | > ถัดไป] side-by-side -->
     <div id="rmSplitView" class="rm-split-view"></div>
 
-    <!-- Always-visible bottom Speaker Notes / Script dock in Remote (NO popup / NO separate screen) -->
+    <!-- Always-visible bottom Speaker Notes / Script dock -->
     <section id="rmNotesDock" class="rm-notes-dock" aria-label="โน้ตและสคริปต์ผู้บรรยาย">
       <div class="rm-note-head">
-        <div class="rm-note-title-group">
-          <span id="rmNoteLabel" class="rm-note-label">โน้ต จอ A</span>
-          <div id="rmNoteTabs" class="rm-note-tabs"></div>
+        <div class="rm-note-head-top">
+          <div class="rm-note-title-wrap">
+            <span class="rm-note-heading">โน้ต / สคริปต์ผู้บรรยาย</span>
+            <span id="rmNoteLabel" class="rm-note-label">จอ A</span>
+          </div>
+          <div class="rm-note-media-tools">
+            <button id="rmMediaToggle" class="rm-pbtn rm-pbtn-xs hidden" type="button" title="เล่น/หยุดวิดีโอ">▶ วิดีโอ</button>
+            <button id="rmMediaReplay" class="rm-pbtn rm-pbtn-xs hidden" type="button" title="เล่นแอนิเมชันซ้ำ">เล่นซ้ำ</button>
+          </div>
         </div>
-        <div class="rm-note-tools">
-          <button id="rmMediaToggle" class="rm-pbtn hidden" type="button" title="เล่น/หยุดวิดีโอ">▶ วิดีโอ</button>
-          <button id="rmMediaReplay" class="rm-pbtn hidden" type="button" title="เล่นแอนิเมชันซ้ำ">เล่นซ้ำ</button>
-          <button id="rmNoteFontDec" class="rm-pbtn" type="button" title="ลดขนาดตัวอักษร">A−</button>
-          <button id="rmNoteFontInc" class="rm-pbtn" type="button" title="เพิ่มขนาดตัวอักษร">A+</button>
+        <div class="rm-note-head-sub">
+          <div class="rm-note-sub-left">
+            <div id="rmNoteTabs" class="rm-note-tabs"></div>
+            <div class="rm-note-font-tools">
+              <button id="rmNoteFontDec" class="rm-pbtn rm-pbtn-font" type="button" title="ลดขนาดตัวอักษร">A−</button>
+              <button id="rmNoteFontInc" class="rm-pbtn rm-pbtn-font" type="button" title="เพิ่มขนาดตัวอักษร">A+</button>
+            </div>
+          </div>
+          <span id="rmNoteSyncStatus" class="rm-sync-status">ออฟไลน์</span>
         </div>
       </div>
       <textarea id="rmNoteInput" class="rm-note-textarea" placeholder="พิมพ์หรืออ่านสคริปต์สำหรับสไลด์หน้านี้ได้เลย (ซิงค์กับคอมพิวเตอร์อัตโนมัติ)..."></textarea>
     </section>
-
-    <footer id="rmAllBar" class="rm-all-bar hidden">
-      <button id="rmAllPrev" class="rm-pbtn rm-pbtn-nav" type="button">◀ ทุกจอ</button>
-      <button id="rmAllBlack" class="rm-pbtn rm-pbtn-black" type="button">จอดำ</button>
-      <button id="rmAllLock" class="rm-pbtn rm-pbtn-lock" type="button">ปักหมุด</button>
-      <button id="rmAllNext" class="rm-pbtn rm-pbtn-nav rm-pbtn-next" type="button">ทุกจอ ▶</button>
-    </footer>
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>

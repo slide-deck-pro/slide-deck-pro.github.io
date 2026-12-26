@@ -112,9 +112,13 @@
     toast: $('toast'),
     // Remote (Split A/B + Sync All + Integrated Bottom Notes)
     rmRoomStatus: $('rmRoomStatus'),
-    rmModeSplit: $('rmModeSplit'),
-    rmModeAll: $('rmModeAll'),
     rmBackToHost: $('rmBackToHost'),
+    rmModeAllToggle: $('rmModeAllToggle'),
+    rmLaserToggle: $('rmLaserToggle'),
+    rmActionBlack: $('rmActionBlack'),
+    rmActionBlackScope: $('rmActionBlackScope'),
+    rmActionLock: $('rmActionLock'),
+    rmActionLockScope: $('rmActionLockScope'),
     rmJoinBox: $('rmJoinBox'),
     rmJoinInput: $('rmJoinInput'),
     rmJoinBtn: $('rmJoinBtn'),
@@ -126,13 +130,9 @@
     rmNoteInput: $('rmNoteInput'),
     rmNoteFontDec: $('rmNoteFontDec'),
     rmNoteFontInc: $('rmNoteFontInc'),
+    rmNoteSyncStatus: $('rmNoteSyncStatus'),
     rmMediaToggle: $('rmMediaToggle'),
-    rmMediaReplay: $('rmMediaReplay'),
-    rmAllBar: $('rmAllBar'),
-    rmAllPrev: $('rmAllPrev'),
-    rmAllBlack: $('rmAllBlack'),
-    rmAllLock: $('rmAllLock'),
-    rmAllNext: $('rmAllNext')
+    rmMediaReplay: $('rmMediaReplay')
   };
 
   // ================= STATE =================
