@@ -1156,7 +1156,7 @@
     const zip = await JSZ.loadAsync(arrayBuffer);
 
     const presDoc = await loadXml(zip, 'ppt/presentation.xml');
-    if (!presDoc) throw new Error('ไม่ใช่ไฟล์ PPTX ที่ถูกต้อง (ไม่พบ ppt/presentation.xml)');
+    if (!presDoc) throw new Error('ไฟล์ไม่ใช่ PPTX ที่ถูกต้อง - ไม่พบไฟล์ presentation.xml ในโฟลเดอร์ ppt');
     const presRels = await loadRels(zip, 'ppt/presentation.xml');
 
     const sldSz = elChild(presDoc.documentElement, 'sldSz');

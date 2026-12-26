@@ -192,7 +192,8 @@
             docCache.set(deckId, entry);
             return entry;
           } catch (err) {
-            console.error('[Projector load]', err);
+            dom.errorText.textContent = 'เกิดข้อผิดพลาด: ' + err.message;
+        console.error('[Projector load]', err);
             return null;
           } finally {
             docLoading.delete(deckId);

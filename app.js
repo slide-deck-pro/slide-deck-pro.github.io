@@ -650,7 +650,8 @@
         }
       } catch (err) {
         console.error(err);
-        showToast(`เปิดไฟล์ ${file.name} ไม่ได้`);
+        dom.rmJoinError.textContent = 'ไม่สามารถเปิดไฟล์นี้ได้: ' + err.message;
+        showToast(`เกิดข้อผิดพลาดขณะเปิด ${file.name}`);
       }
     }
 
@@ -2778,7 +2779,7 @@
 
   async function connectRemoteClient(code) {
     const room = (code || '').trim().toUpperCase();
-    if (room.length < 4) { dom.rmJoinError.textContent = 'กรุณากรอกรหัสห้องให้ครบ'; return; }
+    if (room.length < 4) { dom.rmJoinError.textContent = 'รหัสห้องต้องมีอย่างน้อย 4 ตัวอักษร'; return; }
     dom.rmJoinError.textContent = '';
     dom.rmRoomStatus.textContent = 'กำลังเชื่อมต่อ...';
     dom.rmRoomStatus.classList.remove('ok');
