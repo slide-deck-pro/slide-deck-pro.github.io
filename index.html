@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SlideDeck Pro — Multi-Screen Studio &amp; Remote</title>
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Stylesheets -->
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" href="css/studio.css" />
+  <link rel="stylesheet" href="css/remote.css" />
+
+  <!-- External Libraries: PDF.js, JSZip (PPTX), PeerJS (Remote Sync), QRCode -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+</head>
+<body>
+  <!-- ===== DESKTOP STUDIO ===== -->
+  <div id="studioApp" class="studio-app">
+    <header class="studio-header">
+      <div class="brand-group">
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="12" x="3" y="4" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+        </div>
+        <span class="brand-title">SlideDeck Pro</span>
+        <span id="roomCodeBadge" class="room-pill tabular">ROOM: —</span>
+      </div>
+
+      <div class="timer-group">
+        <span id="timerDisplay" class="timer-display tabular">00:00</span>
+        <button id="btnTimerToggle" class="btn btn-icon-xs" type="button" title="เริ่ม / หยุดเวลา">▶</button>
+        <button id="btnTimerReset" class="btn btn-icon-xs" type="button" title="รีเซ็ตเวลา">↺</button>
+      </div>
+
+      <div class="header-actions">
+        <div id="headerDetachGroup" class="header-detach-group"></div>
+        <button id="btnAttachAll" class="btn btn-icon-sm" type="button" title="ปิดหน้าต่างโปรเจกเตอร์ทั้งหมด">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m14 10 7-7"/><path d="M20 10h-6V4"/><path d="m3 21 7-7"/><path d="M4 14h6v6"/></svg>
+        </button>
+        <button id="btnSettings" class="btn btn-icon-sm" type="button" title="ตั้งค่าหน้าจอแสดงผล">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="studioBody" class="studio-body">
+      <!-- ===== LEFT SIDEBAR ===== -->
+      <aside class="sidebar sidebar-left">
+        <div class="sidebar-rail">
+          <button id="railOpenLeft" class="btn btn-icon-sm" type="button" title="เปิดแผงสไลด์">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/></svg>
+          </button>
+          <button id="railImportBtn" class="btn btn-dark btn-icon-sm" type="button" title="นำเข้าไฟล์">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <div class="rail-divider"></div>
+          <span id="railLeftLabel" class="rail-label rail-label-left" title="คลิกเพื่อเปิดแผงสไลด์">สไลด์และคลังไฟล์</span>
+        </div>
+
+        <div class="sidebar-content">
+          <input id="fileInput" type="file" multiple accept=".pdf,.pptx,.mp4,.webm,.mov,.ogg,.gif,.webp,.png,.jpg,.jpeg,application/pdf,video/*,image/*" class="hidden" />
+          <div class="left-top-row">
+            <button id="btnImport" class="btn btn-dark import-btn" type="button">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+              <span>+ นำเข้าไฟล์</span>
+            </button>
+            <button id="btnToggleLeft" class="btn collapse-btn" type="button" title="ซ่อนแถบซ้าย">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
+            </button>
+          </div>
+
+          <div class="search-wrap">
+            <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="searchSlideInput" class="search-input" type="text" placeholder="ค้นหาเลขหน้า / ข้อความ..." />
+            <button id="btnClearSearch" class="search-clear-btn hidden" type="button" title="ล้างคำค้นหา">✕</button>
+          </div>
+
+          <div class="filter-pills">
+            <button class="pill-btn is-active" data-filter="slides" type="button">สไลด์ (<span id="allPagesCount">0</span>)</button>
+            <button class="pill-btn" data-filter="library" type="button">คลังไฟล์ (<span id="libCount">0</span>)</button>
+          </div>
+
+          <div id="leftScreenStrip" class="left-screen-strip" aria-label="เลือกจอที่แสดงสไลด์"></div>
+
+          <div id="thumbListBox" class="thumb-list">
+            <div class="empty-hint">นำเข้าไฟล์ PDF, PPTX, วิดีโอ หรือรูปภาพ เพื่อเริ่มใช้งาน</div>
+          </div>
+          <div id="deckListBox" class="deck-list hidden"></div>
+        </div>
+      </aside>
+
+      <!-- ===== CENTER WORKSPACE ===== -->
+      <main class="studio-center">
+        <!-- Dedicated Top Tools Bar -->
+        <section class="tools-bar" aria-label="แถบเครื่องมือ">
+          <div class="tools-group">
+            <span class="tools-label">เครื่องมือ</span>
+            <button id="btnToolLaser" class="btn btn-icon-sm" type="button" title="เลเซอร์พอยน์เตอร์">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+            </button>
+            <button id="btnToolPen" class="btn btn-icon-sm" type="button" title="ปากกาวาดบนสไลด์">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            </button>
+            <button id="btnClearStrokes" class="btn btn-icon-sm" type="button" title="ล้างเส้นปากกาบนจอที่เลือก">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>
+            </button>
+          </div>
+          <span id="toolStatusText" class="tool-status">โหมดปกติ</span>
+        </section>
+
+        <!-- Dynamic Multi-Screen Preview Grid -->
+        <section id="previewGrid" class="preview-grid"></section>
+
+        <!-- Dynamic Master Control Bar (Left | Center | Right) -->
+        <section id="masterBar" class="master-bar" aria-label="แถบควบคุมสไลด์"></section>
+
+        <!-- Shared Speaker Notes Panel -->
+        <section class="notes-panel">
+          <div class="notes-head">
+            <span class="notes-title">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/></svg>
+              <span>โน้ตผู้บรรยาย</span>
+              <span id="notesContextBadge" class="room-pill tabular">โน้ตรวม</span>
+            </span>
+            <div class="font-ctrl">
+              <button id="btnNoteDec" class="btn btn-icon-xs" type="button" title="ลดขนาดตัวอักษร">A−</button>
+              <span id="noteFontLabel" class="font-size-val tabular" title="คลิกเพื่อรีเซ็ตเป็น 15px">15px</span>
+              <button id="btnNoteInc" class="btn btn-icon-xs" type="button" title="เพิ่มขนาดตัวอักษร">A+</button>
+            </div>
+          </div>
+          <textarea id="notesTextarea" class="notes-textarea" placeholder="พิมพ์โน้ตผู้บรรยายรวมที่นี่... (ไม่แยกตามจอ และซิงค์ไปมาระหว่างหน้าจอหลักกับ Mobile Remote อัตโนมัติ)"></textarea>
+        </section>
+      </main>
+
+      <!-- ===== RIGHT SIDEBAR (Remote & QR) ===== -->
+      <aside class="sidebar sidebar-right">
+        <div class="sidebar-rail">
+          <button id="railOpenRight" class="btn btn-icon-sm" type="button" title="เปิดแผงรีโมต">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m10 15-3-3 3-3"/></svg>
+          </button>
+          <button id="railRemoteBtn" class="btn btn-icon-sm" type="button" title="ทดสอบหน้าจอ Remote">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect width="12" height="20" x="6" y="2" rx="2"/><path d="M12 18h.01"/></svg>
+          </button>
+          <span id="railPeerDot" class="dot warn" title="สถานะการเชื่อมต่อ Remote"></span>
+          <div class="rail-divider"></div>
+          <span id="railRightLabel" class="rail-label" title="คลิกเพื่อเปิดแผงรีโมต">Mobile Remote</span>
+        </div>
+
+        <div class="sidebar-content">
+          <div class="right-head">
+            <span class="right-title">Mobile Remote</span>
+            <button id="btnToggleRight" class="btn btn-icon-sm" type="button" title="ซ่อนแถบขวา">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/></svg>
+            </button>
+          </div>
+
+          <div class="qr-card">
+            <div id="qrBox" class="qr-box"></div>
+            <span id="peerStatusBadge" class="peer-badge">
+              <span id="peerDot" class="dot warn"></span>
+              <span id="peerStatusText">กำลังเชื่อมต่อ PeerJS...</span>
+            </span>
+            <div class="remote-actions">
+              <button id="btnCopyLink" class="btn btn-sm" type="button">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                <span>คัดลอกลิงก์ Remote</span>
+              </button>
+              <button id="btnToggleBaseUrl" class="btn btn-sm" type="button">ตั้งค่า URL เอง</button>
+              <button id="btnDisconnectRemotes" class="btn btn-sm btn-danger-soft hidden" type="button">ตัดการเชื่อมต่อรีโมต</button>
+            </div>
+            <div id="baseUrlBox" class="base-url-box hidden">
+              <input id="baseUrlInput" class="base-url-input" type="text" placeholder="https://your-host/index.html" />
+              <button id="btnSaveBaseUrl" class="btn btn-dark btn-sm" type="button">อัปเดต QR</button>
+            </div>
+          </div>
+
+          <div class="shortcuts-card">
+            <strong>คีย์ลัดควบคุม</strong>
+            <div class="kbd-row"><span>สไลด์ก่อนหน้า / ถัดไป</span><span><kbd>←</kbd> <kbd>→</kbd></span></div>
+            <div class="kbd-row"><span>ซูมเข้า / ออก / รีเซ็ต</span><span><kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd></span></div>
+            <div class="kbd-row"><span>ดับเบิลคลิกบนจอ</span><span>ซูม 200%</span></div>
+            <div class="kbd-row"><span>ลากเมาส์ตอนซูม</span><span>แพนภาพ</span></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- ===== BOTTOM STATUS BAR (Backend Telemetry) ===== -->
+    <footer class="status-bar tabular">
+      <div class="status-group">
+        <span class="status-item"><span id="stPeerDot" class="dot warn"></span><span id="stPeerText">PeerJS: กำลังเริ่ม</span></span>
+        <span id="stRenderText" class="status-item">Render: 0ms · DPR 1.0</span>
+        <span id="stCacheText" class="status-item">Cache: 0</span>
+        <span id="stProjText" class="status-item">Projector: 0</span>
+      </div>
+      <div class="status-group">
+        <span id="stPagesText" class="status-item">A: 0/0 · B: 0/0</span>
+        <span id="stFilesText" class="status-item">ไฟล์: 0</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ===== MOBILE REMOTE OVERLAY ===== -->
+  <div id="remoteApp" class="remote-app hidden">
+    <header class="rm-header">
+      <div class="rm-header-left">
+        <strong class="rm-brand-title">SlideDeck Pro</strong>
+        <div class="rm-timer-wrap">
+          <span id="rmTimerDisplay" class="rm-timer-display tabular">00:00</span>
+          <button id="rmTimerToggle" class="btn btn-icon-xs" type="button" title="เริ่ม/หยุดเวลา">▶</button>
+          <button id="rmTimerReset" class="btn btn-icon-xs" type="button" title="รีเซ็ตเวลา">↺</button>
+        </div>
+      </div>
+      <div class="rm-header-right">
+        <span id="rmConnStatus" class="room-pill">รอเชื่อมต่อ</span>
+        <button id="rmCloseBtn" class="btn btn-icon-sm" type="button" title="ปิดรีโมต">✕</button>
+      </div>
+    </header>
+
+    <div class="rm-quickbar">
+      <div id="rmSyncControls" class="rm-sync-controls"></div>
+      <div class="rm-tools-right">
+        <button id="rmLaserBtn" class="btn btn-icon-sm" type="button" title="เลเซอร์สัมผัสบนพรีวิว">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+        </button>
+        <button id="rmZoomOut" class="btn btn-icon-sm" type="button" title="ย่อ">−</button>
+        <span id="rmZoomVal" class="rm-zoom-val tabular" title="แตะเพื่อรีเซ็ตซูม 100%">100%</span>
+        <button id="rmZoomIn" class="btn btn-icon-sm" type="button" title="ขยาย">+</button>
+      </div>
+    </div>
+
+    <div class="rm-body">
+      <div id="rmStagesList" class="rm-stages-list"></div>
+
+      <div class="rm-notes-card">
+        <div class="rm-notes-head">
+          <span class="notes-title">
+            <span>โน้ตผู้บรรยาย</span>
+            <span id="rmNotesTargetBadge" class="room-pill tabular">โน้ตรวม</span>
+          </span>
+          <div class="font-ctrl">
+            <button id="rmNoteDec" class="btn btn-icon-xs" type="button" title="ลดขนาดโน้ต">A−</button>
+            <span id="rmNoteFontLabel" class="font-size-val tabular" title="แตะเพื่อรีเซ็ตเป็น 15px">15px</span>
+            <button id="rmNoteInc" class="btn btn-icon-xs" type="button" title="เพิ่มขนาดโน้ต">A+</button>
+          </div>
+        </div>
+        <textarea id="rmNotesBox" class="rm-notes-box" placeholder="พิมพ์โน้ตผู้บรรยายที่นี่... (ซิงค์กับหน้าจอหลักอัตโนมัติ)"></textarea>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== DISPLAY SETTINGS MODAL ===== -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span id="settingsModalTitle" class="modal-title">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
+          <span>จัดการหน้าจอแสดงผล</span>
+        </span>
+        <button id="btnCloseSettings" class="btn btn-icon-xs" type="button" title="ปิด">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-sub">เพิ่มหรือลบหน้าจอแสดงผลได้ตั้งแต่ 1 ถึง 6 จอ (จอ A – จอ F) แต่ละจอสามารถเลือกไฟล์สไลด์และแยกหน้าต่าง Projector ได้อิสระ</p>
+        <div class="preset-row">
+          <button class="btn btn-sm preset-btn" data-preset="1" type="button">1 จอ (A)</button>
+          <button class="btn btn-sm preset-btn" data-preset="2" type="button">2 จอ (A–B)</button>
+          <button class="btn btn-sm preset-btn" data-preset="3" type="button">3 จอ (A–C)</button>
+          <button class="btn btn-sm preset-btn" data-preset="4" type="button">4 จอ (A–D)</button>
+        </div>
+        <div id="screenMgrList" class="screen-mgr-list"></div>
+        <div class="modal-test-row">
+          <div class="modal-test-meta">
+            <div class="modal-test-title">ทดสอบหน้าจอ Mobile Remote</div>
+            <div class="modal-test-sub">จำลองหน้าจอรีโมตบนเครื่องนี้ทันทีโดยไม่ต้องสแกน QR</div>
+          </div>
+          <button id="btnTestRemote" class="btn btn-dark btn-sm" type="button">เปิดทดสอบ</button>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="btnAddScreen" class="btn btn-dark btn-sm" type="button">+ เพิ่มหน้าจอ</button>
+        <button id="btnDoneSettings" class="btn btn-sm" type="button">เสร็จสิ้น</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== REMOTE DISCONNECTED SCREEN ===== -->
+  <div id="rmClosedOverlay" class="rm-closed-overlay hidden" role="dialog" aria-live="polite">
+    <div class="rm-closed-icon" aria-hidden="true">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" x2="12" y1="2" y2="12"/></svg>
+    </div>
+    <div id="rmClosedTitle" class="rm-closed-title">ตัดการเชื่อมต่อแล้ว</div>
+    <p id="rmClosedSub" class="rm-closed-sub">ระบบพยายามปิดหน้าเว็บนี้ให้อัตโนมัติแล้ว หากเบราว์เซอร์บล็อกการปิดแท็บอัตโนมัติ สามารถปัดปิดแท็บนี้ได้เลยครับ</p>
+    <div class="rm-closed-actions">
+      <button id="rmRetryCloseBtn" class="btn btn-dark btn-sm" type="button">ปิดแท็บนี้</button>
+      <button id="rmReconnectBtn" class="btn btn-sm hidden" type="button">เชื่อมต่อใหม่</button>
+    </div>
+  </div>
+
+  <div id="toastBox" class="toast-box"></div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
