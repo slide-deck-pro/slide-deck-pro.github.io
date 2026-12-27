@@ -138,7 +138,9 @@ export function purgeDeckResources(deckId) {
       if (s.projSrcOwned && s.projSrcCanvas) releaseCanvas(s.projSrcCanvas);
       s.projSrcCanvas = null;
       s.projSrcOwned = false;
+      s.projSrcPageKey = '';
       s.lastSrcCanvas = null;
+      s.lastSrcPageKey = '';
       s.projLastKey = '';
       s.projPendingKey = '';
       s.projCanvasPageKey = '';
@@ -509,12 +511,13 @@ export function getProjectorCanvasDims(targetCanvas, projWin) {
   return { cw, ch, dpr };
 }
 
-function replaceOwnedProjSrc(s, nextCanvas) {
+function replaceOwnedProjSrc(s, nextCanvas, pageKey = '') {
   if (s.projSrcOwned && s.projSrcCanvas && s.projSrcCanvas !== nextCanvas) {
     releaseCanvas(s.projSrcCanvas);
   }
   s.projSrcCanvas = nextCanvas;
   s.projSrcOwned = !!nextCanvas;
+  s.projSrcPageKey = nextCanvas ? pageKey : '';
 }
 
 // Renders ONLY the visible cw x ch viewport directly as true Vectors (PDF.js / PPTX / Native Image).
@@ -522,6 +525,7 @@ function replaceOwnedProjSrc(s, nextCanvas) {
 export async function renderVectorViewportToCanvas(deck, pageNum, targetCanvas, s, gen, dims) {
   if (!dims) return false;
   const { cw, ch } = dims;
+  const pageKey = `${deck.id}_${pageNum}`;
   const t0 = performance.now();
 
   cancelRenderTask(s, 'projPdfTask');
@@ -559,7 +563,7 @@ export async function renderVectorViewportToCanvas(deck, pageNum, targetCanvas, 
           releaseCanvas(slideOff);
           return false;
         }
-        replaceOwnedProjSrc(s, slideOff);
+        replaceOwnedProjSrc(s, slideOff, pageKey);
         drawSource = slideOff;
         drawRect = { x: pl.drawX, y: pl.drawY, w: pl.drawW, h: pl.drawH };
       } else {
@@ -595,7 +599,7 @@ export async function renderVectorViewportToCanvas(deck, pageNum, targetCanvas, 
         if (slideCanvas) releaseCanvas(slideCanvas);
         return false;
       }
-      replaceOwnedProjSrc(s, slideCanvas);
+      replaceOwnedProjSrc(s, slideCanvas, pageKey);
       const pl = computeSlidePlacement(cw, ch, slideCanvas.width, slideCanvas.height, s.zoom, s.panX, s.panY);
       drawSource = slideCanvas;
       drawRect = { x: pl.drawX, y: pl.drawY, w: pl.drawW, h: pl.drawH };
@@ -832,6 +836,8 @@ export async function drainStudioRender(sid, fastSyncOnly = false) {
       mediaEl.dataset.mediaKey = '';
     }
     $(`videoCtrl${sid}`)?.classList.add('hidden');
+    s.lastSrcCanvas = null;
+    s.lastSrcPageKey = '';
     releaseCanvas(canvas);
     releaseCanvas(overlay);
     return;
@@ -841,6 +847,8 @@ export async function drainStudioRender(sid, fastSyncOnly = false) {
   const deck = state.decks.get(s.deckId);
   if (!deck) {
     cancelRenderTask(s, 'studioPdfTask');
+    s.lastSrcCanvas = null;
+    s.lastSrcPageKey = '';
     emptyEl?.classList.remove('hidden');
     drawCanvasWithTransform(canvas, null, 1, 0, 0);
     drawStrokesOverlay(overlay, []);
@@ -851,7 +859,8 @@ export async function drainStudioRender(sid, fastSyncOnly = false) {
   drawStrokesOverlay(overlay, s.strokes);
   updateMediaLayer(mediaEl, deck, s.page, s, false);
 
-  if (fastSyncOnly && isCanvasUsable(s.lastSrcCanvas)) {
+  const pageKey = `${deck.id}_${s.page}`;
+  if (fastSyncOnly && isCanvasUsable(s.lastSrcCanvas) && s.lastSrcPageKey === pageKey) {
     drawCanvasWithTransform(canvas, s.lastSrcCanvas, s.zoom, s.panX, s.panY);
     return;
   }
@@ -869,7 +878,9 @@ export async function drainStudioRender(sid, fastSyncOnly = false) {
   });
   if (gen !== s.studioGen || isProjectorOpen(sid) || !srcCanvas) return;
   s.lastSrcCanvas = srcCanvas;
+  s.lastSrcPageKey = pageKey;
   drawCanvasWithTransform(canvas, srcCanvas, s.zoom, s.panX, s.panY);
+  emit('slide:rendered', { sid, deckId: deck.id, page: s.page, canvas: srcCanvas });
   emit('status:update');
 }
 
@@ -889,6 +900,7 @@ export async function drainProjectorRender(sid, fastSyncOnly = false) {
     if (s.projSrcOwned && s.projSrcCanvas) releaseCanvas(s.projSrcCanvas);
     s.projSrcCanvas = null;
     s.projSrcOwned = false;
+    s.projSrcPageKey = '';
     s.projLastKey = '';
     s.projPendingKey = '';
     s.projCanvasPageKey = '';
@@ -903,8 +915,10 @@ export async function drainProjectorRender(sid, fastSyncOnly = false) {
   const dims = getProjectorCanvasDims(canvas, s.projWin);
   if (!dims) return;
 
+  const pageKey = `${deck.id}_${s.page}`;
   if (fastSyncOnly) {
-    const fastSrc = isCanvasUsable(s.projSrcCanvas) ? s.projSrcCanvas
+    const fastSrc = (isCanvasUsable(s.projSrcCanvas) && s.projSrcPageKey === pageKey)
+      ? s.projSrcCanvas
       : pdfPageCache.get(`${deck.id}_${s.page}_2560`)
       || pdfPageCache.get(`${deck.id}_${s.page}_1280`);
     if (isCanvasUsable(fastSrc)) {
@@ -913,7 +927,6 @@ export async function drainProjectorRender(sid, fastSyncOnly = false) {
     return;
   }
 
-  const pageKey = `${deck.id}_${s.page}`;
   const renderKey = `${pageKey}_${dims.cw}x${dims.ch}_${s.zoom.toFixed(2)}_${s.panX.toFixed(3)}_${s.panY.toFixed(3)}`;
 
   // Skip redundant re-render if projector canvas already matches or is rendering this exact view
@@ -945,6 +958,9 @@ export async function drainProjectorRender(sid, fastSyncOnly = false) {
       if (ok) {
         s.projLastKey = renderKey;
         s.projCanvasPageKey = pageKey;
+        if (isCanvasUsable(s.projSrcCanvas) && s.projSrcPageKey === pageKey) {
+          emit('slide:rendered', { sid, deckId: deck.id, page: s.page, canvas: s.projSrcCanvas });
+        }
         emit('status:update');
         return;
       }
@@ -960,9 +976,11 @@ export async function drainProjectorRender(sid, fastSyncOnly = false) {
     }
     s.projSrcCanvas = srcCanvas;
     s.projSrcOwned = false;
+    s.projSrcPageKey = pageKey;
     drawCanvasWithTransform(canvas, srcCanvas, s.zoom, s.panX, s.panY, '#000000');
     s.projLastKey = renderKey;
     s.projCanvasPageKey = pageKey;
+    emit('slide:rendered', { sid, deckId: deck.id, page: s.page, canvas: srcCanvas });
     emit('status:update');
   } finally {
     if (s.projPendingKey === renderKey) s.projPendingKey = '';

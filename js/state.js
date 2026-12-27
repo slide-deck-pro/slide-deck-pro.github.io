@@ -98,6 +98,7 @@ export function resetProjectorCache(screen, clearPageKey = false) {
   }
   screen.projSrcCanvas = null;
   screen.projSrcOwned = false;
+  screen.projSrcPageKey = '';
   screen.projLastKey = '';
   screen.projPendingKey = '';
   if (clearPageKey) screen.projCanvasPageKey = '';
@@ -113,6 +114,7 @@ export function resetScreenView(screen, clearDeckState = false) {
   if (clearDeckState) {
     cancelRenderTask(screen, 'studioPdfTask');
     screen.lastSrcCanvas = null;
+    screen.lastSrcPageKey = '';
   }
 }
 
@@ -148,8 +150,10 @@ export const createScreenState = (id) => ({
   projGen: 0,
   projWin: null,
   lastSrcCanvas: null,
+  lastSrcPageKey: '',
   projSrcCanvas: null,
   projSrcOwned: false,
+  projSrcPageKey: '',
   studioPdfTask: null,
   projPdfTask: null,
   projLastKey: '',

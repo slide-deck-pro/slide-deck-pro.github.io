@@ -13,6 +13,7 @@ import {
   broadcastStateToRemotes,
   broadcastViewToRemotes,
   broadcastNoteToRemotes,
+  cachePreviewFromCanvas,
   startRemoteClient
 } from './remote.js';
 import {
@@ -57,7 +58,11 @@ function wireEventBus() {
     broadcastNoteToRemotes(text);
   });
 
-  // Renderer telemetry
+  // Renderer events & telemetry
+  on('slide:rendered', ({ deckId, page, canvas }) => {
+    cachePreviewFromCanvas(deckId, page, canvas);
+  });
+
   on('status:update', () => updateStatusBar());
 
   // Projector events

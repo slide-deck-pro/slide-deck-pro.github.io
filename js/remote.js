@@ -27,6 +27,7 @@ const NOTE_DEBOUNCE_MS = 80;
 const NOTE_COOLDOWN_MS = 850;
 const PREVIEW_MAX_WIDTH = 800;
 const PREVIEW_JPEG_QUALITY = 0.76;
+const MAX_RM_PREVIEW_CACHE = 60;
 
 const peerIdForRoom = (code) => PEER_PREFIX + String(code || '').trim().toUpperCase();
 
@@ -93,6 +94,7 @@ const rmState = {
   screenSig: '',
   syncAB: false,
   noteFontSize: 15,
+  previewCache: new Map(), // previewKey -> dataUrl (LRU)
   views: new Map(), // sid -> { zoom, panX, panY }
   laserPending: new Map(), // sid -> { x, y, visible }
   laserRafs: new Map(), // sid -> rafId
@@ -102,6 +104,16 @@ const rmState = {
   lastTapSid: '',
   uiBound: false
 };
+
+function setRmPreviewCache(key, dataUrl) {
+  if (!key || !dataUrl) return;
+  if (rmState.previewCache.has(key)) rmState.previewCache.delete(key);
+  rmState.previewCache.set(key, dataUrl);
+  while (rmState.previewCache.size > MAX_RM_PREVIEW_CACHE) {
+    const oldest = rmState.previewCache.keys().next().value;
+    rmState.previewCache.delete(oldest);
+  }
+}
 
 // ===== Host URL & QR Code =====
 export function buildRemoteUrl() {
@@ -228,6 +240,18 @@ function canvasToPreviewJpeg(srcCanvas) {
   return url;
 }
 
+export function cachePreviewFromCanvas(deckId, pageNum, srcCanvas) {
+  if (!deckId || !pageNum || !srcCanvas || !srcCanvas.width || !srcCanvas.height) return;
+  if (state.conns.size === 0 && !state.remoteTestLocal) return;
+  if (!state.decks.has(deckId)) return;
+  const key = `${deckId}_${pageNum}`;
+  if (state.previewCache.has(key)) return;
+  const dataUrl = canvasToPreviewJpeg(srcCanvas);
+  if (!dataUrl || !state.decks.has(deckId)) return;
+  state.previewCache.set(key, dataUrl);
+  sendPreviewPatchToRemotes(key, dataUrl);
+}
+
 function ensurePreviewAsync(deck, pageNum) {
   const key = `${deck.id}_${pageNum}`;
   if (state.previewCache.has(key) || previewInFlight.has(key)) return;
@@ -236,6 +260,7 @@ function ensurePreviewAsync(deck, pageNum) {
     try {
       const src = await getRenderedPageCanvas(deck, pageNum, PREVIEW_MAX_WIDTH);
       if (!src || !state.decks.has(deck.id)) return null;
+      if (state.previewCache.has(key)) return state.previewCache.get(key);
       const dataUrl = canvasToPreviewJpeg(src);
       if (dataUrl && state.decks.has(deck.id)) {
         state.previewCache.set(key, dataUrl);
@@ -261,10 +286,17 @@ export function buildRemotePayload(options = {}) {
 
     if (deck) {
       let cached = state.previewCache.get(previewKey) || null;
-      if (!cached && s.lastSrcCanvas && s.lastSrcCanvas.width > 0) {
-        // Only opportunistically encode if lastSrcCanvas matches this screen's active page
-        cached = canvasToPreviewJpeg(s.lastSrcCanvas);
-        if (cached) state.previewCache.set(previewKey, cached);
+      if (!cached) {
+        const liveSrc =
+          (s.lastSrcPageKey === previewKey && s.lastSrcCanvas && s.lastSrcCanvas.width > 0)
+            ? s.lastSrcCanvas
+            : (s.projSrcPageKey === previewKey && s.projSrcCanvas && s.projSrcCanvas.width > 0)
+            ? s.projSrcCanvas
+            : null;
+        if (liveSrc) {
+          cached = canvasToPreviewJpeg(liveSrc);
+          if (cached) state.previewCache.set(previewKey, cached);
+        }
       }
       if (!cached) {
         ensurePreviewAsync(deck, s.page);
@@ -457,6 +489,35 @@ export function handleRemoteCommand(msg, sourceConn = null) {
           payload.screens.forEach((sc) => {
             if (sc.preview && sc.previewKey) meta.sentPreviews.add(sc.previewKey);
           });
+        }
+      }
+      break;
+    }
+    case 'requestPreview': {
+      const key = String(msg.previewKey || '');
+      if (!key) break;
+      const cached = state.previewCache.get(key);
+      if (cached) {
+        if (sourceConn) {
+          if (sendPacketToConn(sourceConn, { type: 'preview', previewKey: key, preview: cached })) {
+            let meta = connMeta.get(sourceConn);
+            if (!meta) {
+              meta = { sentPreviews: new Set() };
+              connMeta.set(sourceConn, meta);
+            }
+            meta.sentPreviews.add(key);
+          }
+        } else if (state.remoteTestLocal) {
+          applyRemotePreviewPatch({ previewKey: key, preview: cached });
+        }
+      } else {
+        const m = key.match(/^(.*)_(\d+)$/);
+        if (m) {
+          const deck = state.decks.get(m[1]);
+          const pageNum = Number(m[2]);
+          if (deck && pageNum >= 1 && pageNum <= deck.numPages) {
+            ensurePreviewAsync(deck, pageNum);
+          }
         }
       }
       break;
@@ -773,16 +834,17 @@ export function applyRemoteViewToUI(pkt) {
 
 function applyRemotePreviewPatch(pkt) {
   if (!pkt?.previewKey || !pkt?.preview) return;
+  setRmPreviewCache(pkt.previewKey, pkt.preview);
   for (const sc of rmState.screens) {
     if (sc.previewKey !== pkt.previewKey) continue;
     sc.preview = pkt.preview;
     const card = document.querySelector(`.rm-preview-card[data-sid="${sc.id}"]`);
     if (!card) continue;
-    setRmCardImage(card, pkt.preview, pkt.previewKey);
+    setRmCardImage(card, pkt.preview, pkt.previewKey, true);
   }
 }
 
-function setRmCardImage(card, src, previewKey) {
+function setRmCardImage(card, src, previewKey, hasSlide = false) {
   let img = card.querySelector('img');
   const empty = card.querySelector('.rm-p-empty');
   if (src) {
@@ -804,7 +866,10 @@ function setRmCardImage(card, src, previewKey) {
       img.classList.add('hidden');
       img.dataset.previewKey = '';
     }
-    if (empty) empty.classList.remove('hidden');
+    if (empty) {
+      empty.textContent = hasSlide ? 'กำลังโหลดสไลด์...' : 'ไม่มีสไลด์';
+      empty.classList.remove('hidden');
+    }
   }
 }
 
@@ -1175,15 +1240,19 @@ export function applyRemoteStateToUI(payload) {
   if (!payload || !Array.isArray(payload.screens)) return;
   rmState.syncAB = !!payload.syncAB;
 
-  // Preserve previously cached preview when host omits unchanged image bytes
+  // Resolve previews from payload, local LRU cache, or current active card
   const prevById = new Map(rmState.screens.map((s) => [s.id, s]));
   rmState.screens = payload.screens.map((sc) => {
     const old = prevById.get(sc.id);
+    if (sc.preview && sc.previewKey) {
+      setRmPreviewCache(sc.previewKey, sc.preview);
+    }
+    const resolvedPreview = sc.preview
+      || (sc.previewKey ? rmState.previewCache.get(sc.previewKey) : '')
+      || (old && old.previewKey === sc.previewKey ? old.preview : '');
     return {
       ...sc,
-      preview: sc.preview !== undefined
-        ? sc.preview
-        : (old && old.previewKey === sc.previewKey ? old.preview : '')
+      preview: resolvedPreview
     };
   });
 
@@ -1218,7 +1287,10 @@ export function applyRemoteStateToUI(payload) {
     card.classList.toggle('is-focused', state.rmActiveTarget === sc.id);
     card.classList.toggle('laser-on', !!state.rmLaserMode);
 
-    setRmCardImage(card, sc.preview, sc.previewKey);
+    setRmCardImage(card, sc.preview, sc.previewKey, sc.numPages > 0);
+    if (sc.previewKey && !sc.preview && sc.numPages > 0) {
+      sendRemoteCommand({ type: 'requestPreview', sid: sc.id, previewKey: sc.previewKey });
+    }
 
     const pill = card.querySelector('.rm-page-pill');
     if (pill) pill.textContent = sc.numPages ? `${sc.page} / ${sc.numPages}` : '0 / 0';
@@ -1406,6 +1478,7 @@ export function bindRemoteUIEvents() {
 // ===== Local Remote Simulator (Settings Modal -> "เปิดทดสอบ") =====
 export function openLocalTestRemote() {
   bindRemoteUIEvents();
+  rmState.previewCache.clear();
   state.remoteTestLocal = true;
   state.remoteMode = true;
   state.rmLaserMode = false;
@@ -1437,6 +1510,7 @@ export function closeLocalTestRemote() {
 // ===== Start Standalone Mobile Remote Client (?remote=ROOM) =====
 export function startRemoteClient(roomCode) {
   bindRemoteUIEvents();
+  rmState.previewCache.clear();
   state.remoteMode = true;
   state.remoteTestLocal = false;
   state.remoteManualClosed = false;
